@@ -4,6 +4,9 @@ All notable changes to Bible Reader are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Switching to Sepia from the toolbar theme control no longer flashes the stock light theme first. Sepia colors apply in one refresh.
+
 ### Added
 - An “Add more” link in translation dropdowns opens Settings ▸ Bible sources.
 - A simple website focused on native performance, with light-first app previews, Mac downloads, GitHub and build details, and optional YouVersion setup information.
