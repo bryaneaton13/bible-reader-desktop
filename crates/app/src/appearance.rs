@@ -1,29 +1,50 @@
-//! Applies the reading theme (light / sepia / dark / system) to gpui-kit's
-//! global `Theme`. Sepia is the light theme with warm paper colors on top.
+//! Applies reading mode + theme to gpui-kit's global `Theme`.
 //!
-//! Custom palettes (sepia) must land in one refresh. Calling `Theme::change`
-//! and then `Theme::update` paints the stock light theme first and flickers.
+//! Mode is light / dark / system. Themes (white, sepia, night) live inside a
+//! mode. Custom palettes such as sepia must land in one refresh so the stock
+//! light theme does not flash first.
 
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Window, rgb};
+use gpui_kit::{App, Hsla, Window, WindowAppearance, rgb};
 
-use crate::library::{Appearance, Settings};
+use crate::library::{ColorMode, DarkTheme, LightTheme, Settings};
 
-pub fn apply(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) {
-    match appearance {
-        Appearance::System => Theme::sync_system_appearance(window, cx),
-        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
-        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
-        Appearance::Sepia => apply_mode_with(ThemeMode::Light, apply_sepia, cx),
+/// Apply the saved mode and per-mode themes.
+pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
+    let (mode, light, dark) = {
+        let s = cx.global::<Settings>();
+        (s.color_mode, s.light_theme, s.dark_theme)
+    };
+    let system_dark = is_dark_appearance(window.as_ref().map(|w| w.appearance()).unwrap_or_else(|| cx.window_appearance()));
+    let use_dark = match mode {
+        ColorMode::System => system_dark,
+        ColorMode::Light => false,
+        ColorMode::Dark => true,
+    };
+    if use_dark {
+        match dark {
+            DarkTheme::Night => Theme::change(ThemeMode::Dark, window, cx),
+        }
+    } else {
+        match light {
+            LightTheme::White => Theme::change(ThemeMode::Light, window, cx),
+            LightTheme::Sepia => apply_mode_with(ThemeMode::Light, apply_sepia, cx),
+        }
     }
 }
 
 /// Re-apply the saved appearance, e.g. after macOS switches light / dark.
 pub fn reapply(window: &mut Window, cx: &mut App) {
-    let appearance = cx.global::<Settings>().appearance;
-    apply(appearance, Some(window), cx);
+    apply_from_settings(Some(window), cx);
+}
+
+fn is_dark_appearance(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
 }
 
 /// Load a mode's registered theme, overlay custom colors, then refresh once.
