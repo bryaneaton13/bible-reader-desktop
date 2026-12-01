@@ -22,7 +22,10 @@ use gpui_kit::base::Root;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-use crate::library::{Appearance, FontPairing, Library, Settings, data_dir, verse_of_the_day};
+use crate::library::{
+    Appearance, ColorMode, DarkTheme, FontPairing, Library, LightTheme, Settings, data_dir,
+    verse_of_the_day,
+};
 use crate::reader::ReaderView;
 
 actions!(
@@ -91,11 +94,32 @@ pub struct SelectTranslation {
     pub index: usize,
 }
 
-/// Pick the reading theme.
+/// Quick appearance preset (menus, palette, screenshots).
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = bible_reader, no_json)]
 pub struct SetAppearance {
     pub appearance: Appearance,
+}
+
+/// Set light / dark / match-system mode.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = bible_reader, no_json)]
+pub struct SetColorMode {
+    pub mode: ColorMode,
+}
+
+/// Set the light-mode paper theme.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = bible_reader, no_json)]
+pub struct SetLightTheme {
+    pub theme: LightTheme,
+}
+
+/// Set the dark-mode paper theme.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = bible_reader, no_json)]
+pub struct SetDarkTheme {
+    pub theme: DarkTheme,
 }
 
 /// Pick the title / body typeface pairing.
@@ -153,6 +177,9 @@ fn main() {
         cx.on_action(|_: &OpenVerseOfTheDay, cx| open_reader(Some(verse_of_the_day()), cx));
         cx.on_action(tray::copy_verse_of_the_day);
         cx.on_action(|action: &SetAppearance, cx| set_appearance(action.appearance, cx));
+        cx.on_action(|action: &SetColorMode, cx| set_color_mode(action.mode, cx));
+        cx.on_action(|action: &SetLightTheme, cx| set_light_theme(action.theme, cx));
+        cx.on_action(|action: &SetDarkTheme, cx| set_dark_theme(action.theme, cx));
         cx.on_action(|action: &SetFontPairing, cx| {
             cx.update_global::<Settings, _>(|s, _| {
                 s.font_pairing = action.pairing;
@@ -161,11 +188,11 @@ fn main() {
         });
         cx.on_action(|_: &ToggleDark, cx| {
             let dark = gpui_kit::component::Theme::global(cx).mode.is_dark();
-            set_appearance(
+            set_color_mode(
                 if dark {
-                    Appearance::Light
+                    ColorMode::Light
                 } else {
-                    Appearance::Dark
+                    ColorMode::Dark
                 },
                 cx,
             );
@@ -225,9 +252,21 @@ fn main() {
                 MenuItem::action("Toggle Verse Numbers", ToggleVerseNumbers),
                 MenuItem::action("Toggle Dark Mode", ToggleDark),
                 MenuItem::submenu(
-                    Menu::new("Theme").items(
-                        Appearance::ALL
-                            .map(|a| MenuItem::action(a.label(), SetAppearance { appearance: a })),
+                    Menu::new("Mode").items(
+                        ColorMode::ALL
+                            .map(|mode| MenuItem::action(mode.label(), SetColorMode { mode })),
+                    ),
+                ),
+                MenuItem::submenu(
+                    Menu::new("Light Theme").items(
+                        LightTheme::ALL
+                            .map(|theme| MenuItem::action(theme.label(), SetLightTheme { theme })),
+                    ),
+                ),
+                MenuItem::submenu(
+                    Menu::new("Dark Theme").items(
+                        DarkTheme::ALL
+                            .map(|theme| MenuItem::action(theme.label(), SetDarkTheme { theme })),
                     ),
                 ),
                 MenuItem::separator(),
@@ -375,15 +414,49 @@ fn open_reader(verse: Option<VerseId>, cx: &mut App) {
                 view.update(cx, |reader, cx| reader.go_to(v.chapter_ref(), Some(v), cx));
             }
             cx.set_global(MainWindow(handle.downcast::<Root>(), Some(view)));
+            // First launch: ask for light and dark paper themes in Settings.
+            // Skip under the screenshot feature so scripted captures stay clean.
+            #[cfg(not(feature = "screenshot"))]
+            if !cx.global::<Settings>().appearance_setup_done {
+                settings_window::open_appearance(cx);
+            }
         }
         Err(err) => eprintln!("error: failed to open window: {err:#}"),
     }
 }
 
-fn set_appearance(appearance: Appearance, cx: &mut App) {
+pub(crate) fn set_appearance(appearance: Appearance, cx: &mut App) {
     cx.update_global::<Settings, _>(|s, _| {
-        s.appearance = appearance;
+        appearance.apply_preset(s);
+        s.appearance_setup_done = true;
         s.save();
     });
-    appearance::apply(appearance, None, cx);
+    appearance::apply_from_settings(None, cx);
+}
+
+pub(crate) fn set_color_mode(mode: ColorMode, cx: &mut App) {
+    cx.update_global::<Settings, _>(|s, _| {
+        s.color_mode = mode;
+        s.appearance_setup_done = true;
+        s.save();
+    });
+    appearance::apply_from_settings(None, cx);
+}
+
+pub(crate) fn set_light_theme(theme: LightTheme, cx: &mut App) {
+    cx.update_global::<Settings, _>(|s, _| {
+        s.light_theme = theme;
+        s.appearance_setup_done = true;
+        s.save();
+    });
+    appearance::apply_from_settings(None, cx);
+}
+
+pub(crate) fn set_dark_theme(theme: DarkTheme, cx: &mut App) {
+    cx.update_global::<Settings, _>(|s, _| {
+        s.dark_theme = theme;
+        s.appearance_setup_done = true;
+        s.save();
+    });
+    appearance::apply_from_settings(None, cx);
 }

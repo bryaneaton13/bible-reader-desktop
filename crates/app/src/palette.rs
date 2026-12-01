@@ -11,13 +11,14 @@ use bible_core::{ChapterRef, Reference, VerseId, find_book, parse_reference};
 use bible_store::{Results, SearchHit};
 use gpui_kit::Action;
 
-use crate::library::{Appearance, FontPairing, SourceEntry};
+use crate::library::{Appearance, ColorMode, DarkTheme, FontPairing, LightTheme, SourceEntry};
 use crate::{
     ClosePane, CloseTab, CopyChapter, CopySavedMarkdown, CopyVerse, DecreaseFont,
     DecreaseLineSpacing, ExportSaved, FocusLeftPane, FocusRightPane, IncreaseFont,
     IncreaseLineSpacing, NewTab, OpenSettings, OpenShortcuts, ReopenClosedTab, ResetFont,
-    ResetLineSpacing, SaveSelection, SelectTranslation, SetAppearance, SetFontPairing, ShowSaved,
-    ToggleInspector, ToggleRedLetter, ToggleSidebar, ToggleSplit, ToggleVerseNumbers,
+    ResetLineSpacing, SaveSelection, SelectTranslation, SetAppearance, SetColorMode, SetDarkTheme,
+    SetFontPairing, SetLightTheme, ShowSaved, ToggleInspector, ToggleRedLetter, ToggleSidebar,
+    ToggleSplit, ToggleVerseNumbers,
 };
 
 /// Verses fetched for the palette; the search page asks for more.
@@ -549,18 +550,29 @@ fn commands(query: &str, cx: &Context) -> Vec<Row> {
         .collect()
 }
 
-/// Theme and font pairing switches. Shown last, after Bible results.
+/// Mode, theme and font pairing switches. Shown last, after Bible results.
 fn appearance(query: &str, cx: &Context) -> Vec<Row> {
-    let themes = Appearance::ALL
-        .into_iter()
-        .filter(|a| *a != cx.appearance)
-        .map(|appearance| {
-            (
-                format!("Theme: {}", appearance.label()),
-                &["appearance", "color", "mode"][..],
-                Box::new(SetAppearance { appearance }) as Box<dyn Action>,
-            )
-        });
+    let modes = ColorMode::ALL.into_iter().map(|mode| {
+        (
+            format!("Mode: {}", mode.label()),
+            &["appearance", "color", "mode", "dark", "light"][..],
+            Box::new(SetColorMode { mode }) as Box<dyn Action>,
+        )
+    });
+    let light = LightTheme::ALL.into_iter().map(|theme| {
+        (
+            format!("Light theme: {}", theme.label()),
+            &["appearance", "theme", "sepia", "white", "paper"][..],
+            Box::new(SetLightTheme { theme }) as Box<dyn Action>,
+        )
+    });
+    let dark = DarkTheme::ALL.into_iter().map(|theme| {
+        (
+            format!("Dark theme: {}", theme.label()),
+            &["appearance", "theme", "night", "dark"][..],
+            Box::new(SetDarkTheme { theme }) as Box<dyn Action>,
+        )
+    });
     let fonts = FontPairing::ALL
         .into_iter()
         .filter(|p| *p != cx.font_pairing)
@@ -571,7 +583,9 @@ fn appearance(query: &str, cx: &Context) -> Vec<Row> {
                 Box::new(SetFontPairing { pairing }) as Box<dyn Action>,
             )
         });
-    themes
+    modes
+        .chain(light)
+        .chain(dark)
         .chain(fonts)
         .filter(|(label, keywords, _)| matches(query, label, keywords))
         .map(|(label, _, action)| Row::Command { label, action })
@@ -697,7 +711,7 @@ mod tests {
         });
         with("sepia", |groups| {
             assert_eq!(headings(&groups), ["Verses", "Appearance"]);
-            assert_eq!(groups[1].rows[0].label(), "Theme: Sepia");
+            assert_eq!(groups[1].rows[0].label(), "Light theme: Sepia");
         });
         with("king james", |groups| {
             assert_eq!(

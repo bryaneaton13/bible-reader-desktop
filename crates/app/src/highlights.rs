@@ -14,9 +14,9 @@ const TAG_SUGGESTIONS: usize = 8;
 /// The one highlight color, tuned per theme so text stays readable.
 pub(super) fn highlight_color(cx: &App) -> Hsla {
     let dark = cx.theme().mode.is_dark();
-    match cx.global::<Settings>().appearance {
+    match cx.global::<Settings>().light_theme {
         _ if dark => hsla(46. / 360., 0.55, 0.36, 0.55),
-        Appearance::Sepia => hsla(42. / 360., 0.85, 0.6, 0.38),
+        crate::library::LightTheme::Sepia => hsla(42. / 360., 0.85, 0.6, 0.38),
         _ => hsla(50. / 360., 1., 0.62, 0.42),
     }
 }
