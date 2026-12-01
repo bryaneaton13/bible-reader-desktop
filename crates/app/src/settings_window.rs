@@ -14,7 +14,8 @@ use gpui_kit::*;
 
 use crate::app_icon::app_icon;
 use crate::library::{
-    Appearance, FONT_SIZE_RANGE, FontPairing, LINE_HEIGHT_RANGE, READING_WIDTH_RANGE, Settings,
+    ColorMode, DarkTheme, FONT_SIZE_RANGE, FontPairing, LINE_HEIGHT_RANGE, LightTheme,
+    READING_WIDTH_RANGE, Settings,
 };
 
 const SIDEBAR_WIDTH: f32 = 180.;
@@ -137,9 +138,16 @@ pub struct SettingsWindow(pub Option<WindowHandle<Root>>);
 
 impl Global for SettingsWindow {}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenPage {
+    Reading,
+    Appearance,
+    Sources,
+}
+
 struct SettingsView {
-    /// Open on the Bible sources page (set when a pane sends the user here).
-    open_sources: bool,
+    /// Which sidebar page to select when the panel is created.
+    open_page: OpenPage,
     _observe: Vec<Subscription>,
 }
 
@@ -186,7 +194,7 @@ fn switch(
     .default_value(default)
 }
 
-fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
+fn pages(cx: &App, open: OpenPage) -> Vec<SettingPage> {
     let defaults = Settings::default();
     let fonts = FontPairing::ALL
         .iter()
@@ -197,13 +205,21 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
             )
         })
         .collect();
-    let themes = Appearance::ALL
+    let modes = ColorMode::ALL
         .iter()
-        .map(|a| (SharedString::from(a.key()), SharedString::from(a.label())))
+        .map(|m| (SharedString::from(m.key()), SharedString::from(m.label())))
+        .collect();
+    let light_themes = LightTheme::ALL
+        .iter()
+        .map(|t| (SharedString::from(t.key()), SharedString::from(t.label())))
+        .collect();
+    let dark_themes = DarkTheme::ALL
+        .iter()
+        .map(|t| (SharedString::from(t.key()), SharedString::from(t.label())))
         .collect();
 
     let reading = SettingPage::new("Reading")
-        .default_open(!open_sources)
+        .default_open(open == OpenPage::Reading)
         .description("How the chapter text is set.")
         .group(
             SettingGroup::new().title("Text").items([
@@ -262,21 +278,60 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
         );
 
     let appearance = SettingPage::new("Appearance")
-        .description("Theme and what the text shows.")
+        .default_open(open == OpenPage::Appearance)
+        .description("Mode, paper themes, and what the text shows.")
         .group(
-            SettingGroup::new().title("Theme").item(SettingItem::new(
-                "Theme",
-                SettingField::dropdown(
-                    themes,
-                    |cx: &App| cx.global::<Settings>().appearance.key().into(),
-                    |value: SharedString, cx: &mut App| {
-                        if let Some(a) = Appearance::from_key(&value) {
-                            crate::set_appearance(a, cx);
-                        }
-                    },
-                )
-                .default_value(SharedString::from(defaults.appearance.key())),
-            )),
+            SettingGroup::new()
+                .title("Mode and themes")
+                .items([
+                    SettingItem::new(
+                        "Mode",
+                        SettingField::dropdown(
+                            modes,
+                            |cx: &App| cx.global::<Settings>().color_mode.key().into(),
+                            |value: SharedString, cx: &mut App| {
+                                if let Some(mode) = ColorMode::from_key(&value) {
+                                    crate::set_color_mode(mode, cx);
+                                }
+                            },
+                        )
+                        .default_value(SharedString::from(defaults.color_mode.key())),
+                    )
+                    .description(
+                        "Light, Dark, or Match System. Themes below are remembered for each side.",
+                    )
+                    .keywords(["appearance", "dark", "light", "system"]),
+                    SettingItem::new(
+                        "Light theme",
+                        SettingField::dropdown(
+                            light_themes,
+                            |cx: &App| cx.global::<Settings>().light_theme.key().into(),
+                            |value: SharedString, cx: &mut App| {
+                                if let Some(theme) = LightTheme::from_key(&value) {
+                                    crate::set_light_theme(theme, cx);
+                                }
+                            },
+                        )
+                        .default_value(SharedString::from(defaults.light_theme.key())),
+                    )
+                    .description("Paper used when the mode is light (White or Sepia).")
+                    .keywords(["sepia", "white", "paper"]),
+                    SettingItem::new(
+                        "Dark theme",
+                        SettingField::dropdown(
+                            dark_themes,
+                            |cx: &App| cx.global::<Settings>().dark_theme.key().into(),
+                            |value: SharedString, cx: &mut App| {
+                                if let Some(theme) = DarkTheme::from_key(&value) {
+                                    crate::set_dark_theme(theme, cx);
+                                }
+                            },
+                        )
+                        .default_value(SharedString::from(defaults.dark_theme.key())),
+                    )
+                    .description("Paper used when the mode is dark.")
+                    .keywords(["night", "dark"]),
+                ]),
         )
         .group(
             SettingGroup::new().title("Text display").items([
@@ -289,6 +344,18 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
                     ),
                 )
                 .description("Show the words of Jesus in red."),
+                SettingItem::new(
+                    "Color-blind friendly red letter",
+                    switch(
+                        |s| s.red_letter_accessible,
+                        |s, v| s.red_letter_accessible = v,
+                        defaults.red_letter_accessible,
+                    ),
+                )
+                .description(
+                    "Use bold, underline and a blue color so Jesus' words stay clear without relying on red alone.",
+                )
+                .keywords(["accessible", "a11y", "colorblind", "deuteranopia", "protanopia"]),
                 SettingItem::new(
                     "Verse numbers",
                     switch(
@@ -384,15 +451,20 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
                 })),
         );
 
-    let sources = crate::sources_page::page(cx).default_open(open_sources);
+    let sources = crate::sources_page::page(cx).default_open(open == OpenPage::Sources);
     vec![reading, appearance, sources, about]
 }
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pages = pages(cx, self.open_sources);
+        let pages = pages(cx, self.open_page);
         // The panel has no sidebar footer slot, so the app badge is laid over
         // the bottom of the sidebar, under its three page rows.
+        let page_ix = match self.open_page {
+            OpenPage::Reading => 0,
+            OpenPage::Appearance => 1,
+            OpenPage::Sources => 2,
+        };
         div()
             .relative()
             .size_full()
@@ -401,7 +473,7 @@ impl Render for SettingsView {
                     .sidebar_width(px(SIDEBAR_WIDTH))
                     .default_selected_index(SelectIndex {
                         // Reading, Appearance, Bible sources, About.
-                        page_ix: if self.open_sources { 2 } else { 0 },
+                        page_ix,
                         group_ix: debug_group(),
                     })
                     .pages(pages),
@@ -440,7 +512,15 @@ impl Render for SettingsView {
 
 /// Focus the Settings window or open it.
 pub fn open(cx: &mut App) {
-    open_page(false, cx);
+    open_page(OpenPage::Reading, cx);
+}
+
+/// Open Settings on ▸ Appearance (first-run theme setup).
+pub fn open_appearance(cx: &mut App) {
+    if let Some(window) = cx.global::<SettingsWindow>().0 {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+    open_page(OpenPage::Appearance, cx);
 }
 
 /// Open Settings on ▸ Bible sources (a failed YouVersion chapter links here).
@@ -450,10 +530,10 @@ pub fn open_sources(cx: &mut App) {
     if let Some(window) = cx.global::<SettingsWindow>().0 {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
-    open_page(true, cx);
+    open_page(OpenPage::Sources, cx);
 }
 
-fn open_page(sources: bool, cx: &mut App) {
+fn open_page(page: OpenPage, cx: &mut App) {
     cx.activate(true);
     if let Some(window) = cx.global::<SettingsWindow>().0
         && window
@@ -483,7 +563,7 @@ fn open_page(sources: bool, cx: &mut App) {
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         crate::appearance::reapply(window, cx);
         cx.new(|cx| SettingsView {
-            open_sources: sources,
+            open_page: page,
             // Repaint when a setting changes elsewhere (⌘+, the menu) and
             // when the YouVersion state (sign-in, catalog, cache) moves.
             _observe: vec![

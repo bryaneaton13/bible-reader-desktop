@@ -94,8 +94,22 @@ pub struct Settings {
     /// Width of the text column in px.
     pub reading_width: f32,
     pub red_letter: bool,
+    /// Emphasize Jesus' words with bold, underline and a CVD-safer color.
+    #[serde(default)]
+    pub red_letter_accessible: bool,
     pub show_verse_numbers: bool,
-    pub appearance: Appearance,
+    /// Light vs dark (or follow macOS). Themes below are chosen per mode.
+    pub color_mode: ColorMode,
+    /// Paper theme used when the effective mode is light.
+    pub light_theme: LightTheme,
+    /// Paper theme used when the effective mode is dark.
+    pub dark_theme: DarkTheme,
+    /// First-run chooser for light/dark themes has been completed.
+    #[serde(default)]
+    pub appearance_setup_done: bool,
+    /// Flat pre-mode/theme `appearance` value; read once to migrate.
+    #[serde(default, rename = "appearance", skip_serializing)]
+    legacy_appearance: Option<Appearance>,
     /// Pre-`appearance` settings files stored this; read once to migrate.
     #[serde(skip_serializing)]
     dark: Option<bool>,
@@ -258,7 +272,102 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// Reading theme. `System` follows macOS light / dark.
+/// Light vs dark chrome. Themes within each mode live on `LightTheme` /
+/// `DarkTheme`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ColorMode {
+    pub const ALL: [ColorMode; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Match System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
+/// Themes available while the effective mode is light.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightTheme {
+    #[default]
+    White,
+    Sepia,
+}
+
+impl LightTheme {
+    pub const ALL: [LightTheme; 2] = [Self::White, Self::Sepia];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::White => "white",
+            Self::Sepia => "sepia",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::White => "White",
+            Self::Sepia => "Sepia",
+        }
+    }
+}
+
+/// Themes available while the effective mode is dark.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DarkTheme {
+    #[default]
+    Night,
+}
+
+impl DarkTheme {
+    pub const ALL: [DarkTheme; 1] = [Self::Night];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Night => "night",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Night => "Night",
+        }
+    }
+}
+
+/// Quick presets used by menus, the palette, screenshots and migration.
+/// Prefer `ColorMode` + `LightTheme` / `DarkTheme` for new UI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
@@ -272,7 +381,6 @@ pub enum Appearance {
 impl Appearance {
     pub const ALL: [Appearance; 4] = [Self::System, Self::Light, Self::Sepia, Self::Dark];
 
-    /// Stable id, as used by the settings dropdown.
     pub fn key(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -289,9 +397,28 @@ impl Appearance {
     pub fn label(self) -> &'static str {
         match self {
             Self::System => "Match System",
-            Self::Light => "Light",
-            Self::Sepia => "Sepia",
-            Self::Dark => "Dark",
+            Self::Light => "White (Light)",
+            Self::Sepia => "Sepia (Light)",
+            Self::Dark => "Night (Dark)",
+        }
+    }
+
+    /// Write this preset into mode + per-mode theme fields.
+    pub fn apply_preset(self, settings: &mut Settings) {
+        match self {
+            Self::System => settings.color_mode = ColorMode::System,
+            Self::Light => {
+                settings.color_mode = ColorMode::Light;
+                settings.light_theme = LightTheme::White;
+            }
+            Self::Sepia => {
+                settings.color_mode = ColorMode::Light;
+                settings.light_theme = LightTheme::Sepia;
+            }
+            Self::Dark => {
+                settings.color_mode = ColorMode::Dark;
+                settings.dark_theme = DarkTheme::Night;
+            }
         }
     }
 }
@@ -422,8 +549,13 @@ impl Default for Settings {
             line_height: 1.65,
             reading_width: 680.,
             red_letter: true,
+            red_letter_accessible: false,
             show_verse_numbers: true,
-            appearance: Appearance::System,
+            color_mode: ColorMode::System,
+            light_theme: LightTheme::White,
+            dark_theme: DarkTheme::Night,
+            appearance_setup_done: false,
+            legacy_appearance: None,
             dark: None,
             sidebar_open: true,
             recent: Vec::new(),
@@ -453,16 +585,29 @@ impl Settings {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        if let Some(dark) = settings.dark.take()
-            && settings.appearance == Appearance::System
-        {
-            settings.appearance = if dark {
-                Appearance::Dark
-            } else {
-                Appearance::Light
-            };
-        }
+        migrate_appearance(&mut settings);
         settings
+    }
+
+    /// Whether the effective chrome is dark for a given system appearance.
+    pub fn effective_dark(&self, system_is_dark: bool) -> bool {
+        match self.color_mode {
+            ColorMode::System => system_is_dark,
+            ColorMode::Light => false,
+            ColorMode::Dark => true,
+        }
+    }
+
+    /// Preset that best matches the current mode + themes (for menu checks).
+    pub fn appearance_preset(&self) -> Appearance {
+        match self.color_mode {
+            ColorMode::System => Appearance::System,
+            ColorMode::Dark => Appearance::Dark,
+            ColorMode::Light => match self.light_theme {
+                LightTheme::White => Appearance::Light,
+                LightTheme::Sepia => Appearance::Sepia,
+            },
+        }
     }
 
     /// Move `chapter` to the front of the recent list.
@@ -489,6 +634,64 @@ impl Settings {
             Some(b) if self.chapter >= 1 && self.chapter <= b.chapters => candidate,
             _ => ChapterRef::new(43, 1),
         }
+    }
+}
+
+/// Fold legacy flat `appearance` / `dark` keys into mode + theme fields.
+fn migrate_appearance(settings: &mut Settings) {
+    if let Some(dark) = settings.dark.take()
+        && settings.legacy_appearance.is_none()
+        && settings.color_mode == ColorMode::System
+        && !settings.appearance_setup_done
+    {
+        settings.color_mode = if dark {
+            ColorMode::Dark
+        } else {
+            ColorMode::Light
+        };
+        settings.appearance_setup_done = true;
+    }
+    if let Some(legacy) = settings.legacy_appearance.take() {
+        legacy.apply_preset(settings);
+        settings.appearance_setup_done = true;
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_flat_sepia_appearance() {
+        let mut s = Settings::default();
+        s.legacy_appearance = Some(Appearance::Sepia);
+        migrate_appearance(&mut s);
+        assert_eq!(s.color_mode, ColorMode::Light);
+        assert_eq!(s.light_theme, LightTheme::Sepia);
+        assert!(s.appearance_setup_done);
+        assert!(s.legacy_appearance.is_none());
+    }
+
+    #[test]
+    fn migrates_legacy_dark_bool() {
+        let mut s = Settings::default();
+        s.dark = Some(true);
+        migrate_appearance(&mut s);
+        assert_eq!(s.color_mode, ColorMode::Dark);
+        assert!(s.appearance_setup_done);
+    }
+
+    #[test]
+    fn effective_dark_follows_mode() {
+        let mut s = Settings::default();
+        s.color_mode = ColorMode::System;
+        assert!(s.effective_dark(true));
+        assert!(!s.effective_dark(false));
+        s.color_mode = ColorMode::Light;
+        s.light_theme = LightTheme::Sepia;
+        assert!(!s.effective_dark(true));
+        s.color_mode = ColorMode::Dark;
+        assert!(s.effective_dark(false));
     }
 }
 
