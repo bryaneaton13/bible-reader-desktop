@@ -94,6 +94,9 @@ pub struct Settings {
     /// Width of the text column in px.
     pub reading_width: f32,
     pub red_letter: bool,
+    /// Emphasize Jesus' words with bold, underline and a CVD-safer color.
+    #[serde(default)]
+    pub red_letter_accessible: bool,
     pub show_verse_numbers: bool,
     /// Light vs dark (or follow macOS). Themes below are chosen per mode.
     pub color_mode: ColorMode,
@@ -546,6 +549,7 @@ impl Default for Settings {
             line_height: 1.65,
             reading_width: 680.,
             red_letter: true,
+            red_letter_accessible: false,
             show_verse_numbers: true,
             color_mode: ColorMode::System,
             light_theme: LightTheme::White,

@@ -11,6 +11,7 @@ All notable changes to Bible Reader are documented here. The format follows [Kee
 - Appearance is now a **mode** (Match System / Light / Dark) plus a **theme per mode** (White or Sepia in light; Night in dark). The toolbar, menus, palette and Settings ▸ Appearance use this model. Existing `appearance` values in `settings.json` migrate automatically. New installs open Settings ▸ Appearance once to choose themes.
 
 ### Added
+- **Color-blind friendly red letter** (Settings ▸ Appearance): bold, underline and a blue color for Jesus' words so they stay distinguishable without relying on red alone.
 - An “Add more” link in translation dropdowns opens Settings ▸ Bible sources.
 - A simple website focused on native performance, with light-first app previews, Mac downloads, GitHub and build details, and optional YouVersion setup information.
 - Privacy-friendly Vercel Web Analytics on the website, with no analytics added to the Mac app.

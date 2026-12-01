@@ -1836,6 +1836,12 @@ impl ReaderView {
             } else {
                 hsla(0., 0.7, 0.4, 1.)
             },
+            // Blue / azure keeps contrast when red/green vision is impaired.
+            jesus_accessible: if dark {
+                hsla(205. / 360., 0.85, 0.72, 1.)
+            } else {
+                hsla(215. / 360., 0.75, 0.42, 1.)
+            },
             note_marker: theme.primary,
             // A neutral wash: yellow means a saved highlight.
             target_background: theme
@@ -1852,6 +1858,7 @@ impl ReaderView {
             .unwrap_or_default();
         let options = Options {
             red_letter: settings.red_letter,
+            red_letter_accessible: settings.red_letter_accessible,
             show_verse_numbers: settings.show_verse_numbers,
             italic_added: pane.translation == "KJV",
             target: pane.location.verse,

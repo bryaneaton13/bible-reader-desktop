@@ -8,11 +8,13 @@
 use std::ops::Range;
 
 use bible_core::{Block, BlockKind, Span, VerseId, VerseSet};
-use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla};
+use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla, UnderlineStyle, px};
 
 pub struct Palette {
     pub verse_number: Hsla,
     pub jesus: Hsla,
+    /// CVD-safer Jesus color used when `Options::red_letter_accessible` is on.
+    pub jesus_accessible: Hsla,
     pub note_marker: Hsla,
     pub target_background: Hsla,
     /// Saved (highlighted) verses.
@@ -23,6 +25,8 @@ pub struct Palette {
 
 pub struct Options {
     pub red_letter: bool,
+    /// Bold + underline + accessible color instead of red alone.
+    pub red_letter_accessible: bool,
     pub show_verse_numbers: bool,
     pub italic_added: bool,
     /// Verse to highlight after jumping to a reference.
@@ -127,7 +131,17 @@ pub fn render_block(
                 let mut hl = HighlightStyle::default();
                 let mut styled = false;
                 if style.jesus && options.red_letter {
-                    hl.color = Some(palette.jesus);
+                    if options.red_letter_accessible {
+                        hl.color = Some(palette.jesus_accessible);
+                        hl.font_weight = Some(FontWeight::BOLD);
+                        hl.underline = Some(UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(palette.jesus_accessible),
+                            wavy: false,
+                        });
+                    } else {
+                        hl.color = Some(palette.jesus);
+                    }
                     styled = true;
                 }
                 if (style.added && options.italic_added) || style.emphasis {
@@ -307,10 +321,23 @@ mod tests {
         Palette {
             verse_number: c,
             jesus: c,
+            jesus_accessible: gpui_kit::blue(),
             note_marker: c,
             target_background: c,
             saved_background: c,
             selected_background: c,
+        }
+    }
+
+    fn options(red_letter: bool, accessible: bool) -> Options {
+        Options {
+            red_letter,
+            red_letter_accessible: accessible,
+            show_verse_numbers: true,
+            italic_added: false,
+            target: None,
+            saved: VerseSet::default(),
+            selected: VerseSet::default(),
         }
     }
 
@@ -331,14 +358,8 @@ mod tests {
             end: Some(18),
         });
         block.push_text("For God did not", TextStyle::default());
-        let options = Options {
-            red_letter: true,
-            show_verse_numbers: true,
-            italic_added: false,
-            target: Some(VerseId::new(43, 3, 17)),
-            saved: VerseSet::default(),
-            selected: VerseSet::default(),
-        };
+        let mut options = options(true, false);
+        options.target = Some(VerseId::new(43, 3, 17));
         let r = render_block(
             &block,
             None,
@@ -369,14 +390,8 @@ mod tests {
     fn target_verse_continues_into_next_block() {
         let mut block = Block::new(BlockKind::Poetry(2));
         block.push_text("He leads me beside quiet waters.", TextStyle::default());
-        let options = Options {
-            red_letter: false,
-            show_verse_numbers: true,
-            italic_added: false,
-            target: Some(VerseId::new(19, 23, 2)),
-            saved: VerseSet::default(),
-            selected: VerseSet::default(),
-        };
+        let mut options = options(false, false);
+        options.target = Some(VerseId::new(19, 23, 2));
         let highlighted = |in_progress| {
             render_block(
                 &block,
@@ -400,14 +415,8 @@ mod tests {
         let mut block = Block::new(BlockKind::Paragraph);
         block.spans.push(Span::Verse { num: 1, end: None });
         block.push_text("In the beginning", TextStyle::default());
-        let options = Options {
-            red_letter: false,
-            show_verse_numbers: false,
-            italic_added: false,
-            target: None,
-            saved: VerseSet::default(),
-            selected: VerseSet::default(),
-        };
+        let mut options = options(false, false);
+        options.show_verse_numbers = false;
         let r = render_block(
             &block,
             None,
@@ -430,14 +439,9 @@ mod tests {
         let mut palette = palette();
         palette.saved_background = gpui_kit::red();
         palette.selected_background = gpui_kit::blue();
-        let options = Options {
-            red_letter: false,
-            show_verse_numbers: true,
-            italic_added: false,
-            target: None,
-            saved: VerseSet::new([1, 2]),
-            selected: VerseSet::new([2]),
-        };
+        let mut options = options(false, false);
+        options.saved = VerseSet::new([1, 2]);
+        options.selected = VerseSet::new([2]);
         let r = render_block(
             &block,
             None,
@@ -472,5 +476,34 @@ mod tests {
         assert!(!has_bg(gap));
         assert_eq!(r.verse_at(r.text.find("Two").unwrap()), Some((2, 2)));
         assert_eq!(r.verse_at(0), Some((1, 1)));
+    }
+
+    #[test]
+    fn accessible_red_letter_adds_bold_underline_and_color() {
+        let mut block = Block::new(BlockKind::Paragraph);
+        block.push_text(
+            "Truly, truly",
+            TextStyle {
+                jesus: true,
+                ..Default::default()
+            },
+        );
+        let r = render_block(
+            &block,
+            None,
+            |v| VerseId::new(43, 3, v),
+            &|_| 0,
+            &palette(),
+            &options(true, true),
+        );
+        let jesus = r
+            .highlights
+            .iter()
+            .find(|(range, _)| range.start == 0)
+            .map(|(_, h)| h)
+            .expect("jesus highlight");
+        assert_eq!(jesus.color, Some(gpui_kit::blue()));
+        assert_eq!(jesus.font_weight, Some(FontWeight::BOLD));
+        assert!(jesus.underline.is_some());
     }
 }

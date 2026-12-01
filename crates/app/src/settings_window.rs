@@ -345,6 +345,18 @@ fn pages(cx: &App, open: OpenPage) -> Vec<SettingPage> {
                 )
                 .description("Show the words of Jesus in red."),
                 SettingItem::new(
+                    "Color-blind friendly red letter",
+                    switch(
+                        |s| s.red_letter_accessible,
+                        |s, v| s.red_letter_accessible = v,
+                        defaults.red_letter_accessible,
+                    ),
+                )
+                .description(
+                    "Use bold, underline and a blue color so Jesus' words stay clear without relying on red alone.",
+                )
+                .keywords(["accessible", "a11y", "colorblind", "deuteranopia", "protanopia"]),
+                SettingItem::new(
                     "Verse numbers",
                     switch(
                         |s| s.show_verse_numbers,
