@@ -9,5 +9,3 @@ license.workspace = true
 bible-core.workspace = true
 bible-store.workspace = true
 anyhow.workspace = true
-serde.workspace = true
-serde_json.workspace = true

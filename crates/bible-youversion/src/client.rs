@@ -142,6 +142,21 @@ impl Client {
         &self.inner.host
     }
 
+    /// A client that never follows redirects, so the key header can't be
+    /// carried to another host (used for a user-configured server).
+    pub(crate) fn without_redirects(app_key: impl Into<String>, host: impl Into<String>) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                agent: agent(0),
+                no_redirect: agent(0),
+                host: host.into(),
+                app_key: app_key.into(),
+                token: RwLock::new(None),
+                requests: AtomicU64::new(0),
+            }),
+        }
+    }
+
     /// Send this bearer token with every request (`None` signs out).
     pub fn set_token(&self, token: Option<String>) {
         if let Ok(mut slot) = self.inner.token.write() {

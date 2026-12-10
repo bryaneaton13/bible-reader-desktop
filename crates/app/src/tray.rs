@@ -78,6 +78,8 @@ fn spawn_rollover_watcher(cx: &mut App) -> Task<()> {
             cx.background_executor().timer(delay).await;
             cx.update(|cx| {
                 refresh_if_date_changed(cx);
+                // Once a day, and again later if the last try failed.
+                crate::companion::refresh_calendar(cx);
             });
         }
     })

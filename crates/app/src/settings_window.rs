@@ -347,7 +347,7 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
                     .default_value(SharedString::from(defaults.verse_art.load_images.key())),
                 )
                 .description(
-                    "Fetch thumbnails only when the Images panel is open, or stay fully offline.",
+                    "Fetch images only when the Images panel is open, or never download them.",
                 ),
                 SettingItem::new(
                     "Cache size (MB)",

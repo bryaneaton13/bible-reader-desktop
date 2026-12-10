@@ -109,11 +109,27 @@ fn connection_group() -> SettingGroup {
             .description("Paste the key from your app in the YouVersion Platform portal, then press Connect.")
             .keywords(["key", "api", "youversion", "token"]),
         )
+        .item(
+            SettingItem::new(
+                "Bible API server (optional)",
+                SettingField::input(
+                    |cx: &App| cx.global::<Settings>().youversion.server_url.clone().into(),
+                    |value: SharedString, cx: &mut App| {
+                        update_settings(cx, |s| s.youversion.server_url = value.trim().to_string());
+                    },
+                ),
+            )
+            .description("Only if you run your own: verse art and videos come from it, and it is sent your app key. Leave empty to use YouVersion.")
+            .keywords(["server", "bible api", "cache"]),
+        )
         .item(SettingItem::render(|_, _, cx| {
             let remote = cx.try_global::<Remote>();
             let (has_key, key_source, requests) = remote.map_or((false, KeySource::None, 0), |r| {
                 (r.has_key(), r.key_source, r.requests_made())
             });
+            let note = cx
+                .try_global::<crate::companion::Companion>()
+                .and_then(|c| c.server_note().map(str::to_string));
             let theme = cx.theme();
             let (dot, status) = if has_key {
                 let from = match key_source {
@@ -144,6 +160,7 @@ fn connection_group() -> SettingGroup {
                         .child(div().size_2().rounded_full().bg(dot))
                         .child(div().text_sm().child(status)),
                 )
+                .when_some(note, |d, note| d.child(muted_text(cx, note)))
                 .child(
                     div()
                         .flex()

@@ -4,6 +4,7 @@
 
 pub mod art;
 pub mod companion;
+pub mod feeds;
 pub mod fuzzy;
 pub mod search;
 pub mod study;
@@ -16,11 +17,9 @@ use anyhow::{Context as _, Result};
 use bible_core::{Block, ChapterRef, Note, NoteKind, VerseId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
-pub use art::{
-    ArtIndex, ArtMeta, ArtStore, ArtWriter, DesignMeta, NewDesign, NewVariant, VariantSize,
-};
+pub use art::{ArtIndex, DesignMeta, VariantSize};
 pub use companion::{
-    ChapterFlags, ChapterVideos, CompanionIndex, DailyPassage, VideoEntry, VotdFlag,
+    CatalogVideo, ChapterFlags, ChapterVideos, CompanionIndex, DailyPassage, VideoEntry, VotdFlag,
 };
 pub use search::{MatchMode, ParsedQuery, Results, SearchRequest, search};
 pub use study::{BOOST_STRENGTH, Passage, Study, StudyWriter, Topic, TopicMatch};

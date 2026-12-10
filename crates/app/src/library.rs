@@ -111,7 +111,7 @@ pub struct Settings {
     pub active_tab: usize,
     /// Optional YouVersion Platform Bibles (see `remote.rs`).
     pub youversion: YouVersionSettings,
-    /// Optional personal reading companion / verse-art settings.
+    /// Verse art and videos (see `companion.rs`).
     pub verse_art: VerseArtSettings,
 }
 
@@ -132,7 +132,7 @@ pub enum ImageLoadMode {
     /// Fetch thumbnails only while the Images tab is open (default).
     #[default]
     OnOpen,
-    /// Never fetch over the network; show offline marks and placeholders only.
+    /// Never download images; show cached ones and placeholders.
     Never,
 }
 
@@ -153,12 +153,12 @@ impl ImageLoadMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::OnOpen => "When I open the panel",
-            Self::Never => "Never (offline only)",
+            Self::Never => "Never",
         }
     }
 }
 
-/// Settings for the optional personal verse-art & companion features.
+/// Settings for verse art and videos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VerseArtSettings {
@@ -211,6 +211,9 @@ impl SavedBible {
 pub struct YouVersionSettings {
     /// App key pasted in Settings. Empty falls back to `YVP_APP_KEY`.
     pub app_key: String,
+    /// The person's own bible-api server, if they run one. It is sent the app
+    /// key; empty means verse art and videos come from YouVersion.
+    pub server_url: String,
     /// Language ranges to list Bibles in ("en", "es", "*" for all).
     pub languages: Vec<String>,
     pub bibles: Vec<SavedBible>,
@@ -225,6 +228,7 @@ impl Default for YouVersionSettings {
     fn default() -> Self {
         Self {
             app_key: String::new(),
+            server_url: String::new(),
             languages: vec!["en".into()],
             bibles: Vec::new(),
             signed_in: false,
@@ -519,43 +523,6 @@ pub fn art_cache_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Library/Caches/BibleReader/art"))
 }
 
-/// Optional local directory holding personal companion data (`art.db`,
-/// `videos.json`, `votd.json`, `trending.json`). Never committed to the repo
-/// and never bundled in public builds unless explicitly opted in.
-///
-/// Search order:
-/// 1. `$BIBLE_READER_PERSONAL_DATA`
-/// 2. `~/Library/Application Support/BibleReader/personal`
-/// 3. `<bundle>/Contents/Resources/personal` (opt-in personal bundle only)
-/// 4. `data/build/personal` (dev build fallback, gitignored)
-pub fn personal_data_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("BIBLE_READER_PERSONAL_DATA") {
-        let p = PathBuf::from(dir);
-        if p.is_dir() {
-            return Some(p);
-        }
-    }
-    if let Some(dir) = support_dir().map(|d| d.join("personal"))
-        && dir.is_dir()
-    {
-        return Some(dir);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(res) = exe
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|p| p.join("Resources/personal"))
-        && res.is_dir()
-    {
-        return Some(res);
-    }
-    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/build/personal");
-    if dev.is_dir() {
-        return Some(dev);
-    }
-    None
-}
-
 impl Settings {
     fn path() -> Option<PathBuf> {
         Some(support_dir()?.join("settings.json"))
@@ -656,8 +623,8 @@ pub fn built_in_verse_of_the_day(unix_days: u64) -> VerseId {
     VerseId::new(b, c, v)
 }
 
-/// Resolve the daily passage for `(day_of_year, unix_days)`: uses the personal
-/// calendar when present for `day_of_year`, falling back to the built-in rotation.
+/// Resolve the daily passage for `(day_of_year, unix_days)`: uses the loaded
+/// calendar when it has `day_of_year`, else the built-in rotation.
 pub fn resolve_daily_passage(
     companion: &CompanionIndex,
     day_of_year: u16,
@@ -668,8 +635,8 @@ pub fn resolve_daily_passage(
         .unwrap_or_else(|| DailyPassage::single(built_in_verse_of_the_day(unix_days)))
 }
 
-/// Today's daily passage: uses the personal calendar (local day-of-year) when
-/// present, keeping the built-in rotation unchanged as fallback without personal data.
+/// Today's daily passage: from the loaded calendar (local day-of-year) when
+/// there is one, else the built-in rotation.
 pub fn daily_passage_today(cx: &App) -> DailyPassage {
     let day_of_year = chrono::Local::now().ordinal() as u16;
     let unix_days = std::time::SystemTime::now()
@@ -694,7 +661,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn daily_passage_uses_personal_calendar_and_falls_back_to_builtin() {
+    fn daily_passage_uses_the_calendar_and_falls_back_to_builtin() {
         let empty = CompanionIndex::default();
         assert_eq!(
             resolve_daily_passage(&empty, 1, 0),
@@ -706,17 +673,16 @@ mod tests {
         );
 
         let mut with_cal = CompanionIndex::default();
-        with_cal
-            .load_votd_json(
-                r#"{"year":2026,"days":[{"day":1,"passage_id":"ISA.43.18-19","has_art":true},{"day":2,"passage_id":"2CO.4.16","has_art":false}]}"#,
-            )
-            .unwrap();
+        with_cal.set_calendar(
+            2026,
+            &[(101, "ISA.43.18-19".into()), (102, "2CO.4.16".into())],
+        );
         assert_eq!(
-            resolve_daily_passage(&with_cal, 1, 0),
+            resolve_daily_passage(&with_cal, 101, 0),
             DailyPassage::new(23, 43, 18, 19)
         );
         assert_eq!(
-            resolve_daily_passage(&with_cal, 2, 0),
+            resolve_daily_passage(&with_cal, 102, 0),
             DailyPassage::new(47, 4, 16, 16)
         );
         // Day not in calendar falls back cleanly to built-in rotation.

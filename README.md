@@ -2,7 +2,7 @@
 
 **[Download for Mac (Apple Silicon)](https://github.com/bryaneaton13/bible-reader-desktop/releases/latest)** · [Installation instructions](#download-for-mac-apple-silicon)
 
-A fast, offline Bible reader for macOS, written in Rust. The whole interface is drawn on the GPU with [GPUI](https://www.gpui.rs) (the UI framework behind the [Zed](https://zed.dev) editor) and assembled from [gpui-kit](https://gpui-kit.com) components. There is no web view and no Electron. Out of the box the app makes no network calls; the only ones are the optional YouVersion source below, which you turn on yourself.
+A fast, offline Bible reader for macOS, written in Rust. The whole interface is drawn on the GPU with [GPUI](https://www.gpui.rs) (the UI framework behind the [Zed](https://zed.dev) editor) and assembled from [gpui-kit](https://gpui-kit.com) components. There is no web view and no Electron. Out of the box the app makes no network calls; the only ones come from the optional YouVersion source below (Bibles, plus [verse art and videos](docs/09-personal-companion.md)), which you turn on yourself.
 
 ![Reading John 3 in the light theme, with the sidebar and a highlighted verse](docs/screenshots/reader-light.png)
 
@@ -130,7 +130,7 @@ To create a versioned ZIP and SHA-256 checksum for distribution on the current M
 scripts/package.sh           # -> dist/Bible-Reader-<version>-macOS-<arch>.zip (+ .sha256)
 ```
 
-This does not notarize the app or publish a release. It builds without an embedded YouVersion app key and packages only the app bundle, not your personal data.
+This does not notarize the app or publish a release. It builds without an embedded YouVersion app key and packages only the app bundle.
 
 ## Keyboard shortcuts
 

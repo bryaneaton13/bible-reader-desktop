@@ -139,6 +139,7 @@ fn main() {
         cx.set_global(companion::Companion::load(art_cache_mb));
         cx.set_global(saved::Saved::load());
         remote::init(cx);
+        companion::sync(cx);
         cx.spawn(async move |cx| {
             while let Ok(urls) = url_rx.recv().await {
                 cx.update(|cx| remote::handle_urls(urls, cx));

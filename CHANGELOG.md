@@ -5,8 +5,8 @@ All notable changes to Bible Reader are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
-- Menu bar Verse of the Day supports the optional runtime-loaded personal calendar (including verse ranges and midnight rollover while running), keeps the built-in rotation as fallback, and opens the passage beside exact-passage library art when personal art metadata is present (fetching images only on open).
-- Optional personal reading companion (runtime-loaded from `personal/` outside the repo): `Notes | Images | Watch` inspector tabs, sidebar chapter art dots, chapter header counts and quiet Verse-of-the-Day / trending flags, lazy `Cache-Control`-backed thumbnail caching, and bible.com Watch link-outs.
+- Verse art, videos and the Verse of the Day calendar, using the YouVersion app key you already added: `Notes | Images | Watch` panel tabs, sidebar chapter dots, chapter counts, and the day’s passage in the menu bar with its art beside it. Without a key nothing changes.
+- An optional **Bible API server** setting, to get that content from your own server’s cached copies instead of YouVersion.
 - An “Add more” link in translation dropdowns opens Settings ▸ Bible sources.
 - A simple website focused on native performance, with light-first app previews, Mac downloads, GitHub and build details, and optional YouVersion setup information.
 - Privacy-friendly Vercel Web Analytics on the website, with no analytics added to the Mac app.

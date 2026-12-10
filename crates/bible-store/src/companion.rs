@@ -1,16 +1,11 @@
-//! Personal reading companion index: videos, Verse of the Day calendar, and
-//! trending signals loaded from local JSON files outside the repo.
-//!
-//! No YouVersion data lives in this repository. When no personal files exist,
-//! `CompanionIndex::default()` is empty and the app behaves identically to a
-//! standard public build.
+//! The reading companion's data: videos, the Verse of the Day calendar and
+//! trending signals. It is filled at runtime (see `feeds`); nothing from
+//! YouVersion ships with the app.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
 
 use bible_core::{BOOKS, ChapterRef, VerseId};
-use serde::Deserialize;
 
 /// One Verse-of-the-Day passage (a single verse or a same-chapter verse range).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,9 +113,16 @@ pub struct VideoEntry {
     pub bible_com_id: u64,
     pub title: String,
     pub runtime_secs: u32,
-    pub orientation: String,
     pub playlists: Vec<String>,
-    pub chapter_count: usize,
+}
+
+/// A video before it is sorted into chapters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogVideo {
+    pub bible_com_id: u64,
+    pub title: String,
+    pub runtime_secs: u32,
+    pub passage_ids: Vec<String>,
 }
 
 impl VideoEntry {
@@ -160,7 +162,6 @@ pub struct VotdFlag {
     pub day: u16,
     pub date_label: String,
     pub passage_id: String,
-    pub has_art: bool,
 }
 
 impl VotdFlag {
@@ -185,47 +186,31 @@ impl ChapterFlags {
     }
 }
 
-/// Loaded companion metadata (videos + VOTD + trending). All parts are optional.
+/// Everything known so far. All parts are optional and arrive separately.
 #[derive(Debug, Clone, Default)]
 pub struct CompanionIndex {
-    has_videos: bool,
-    has_flags: bool,
+    has_catalog: bool,
     videos: HashMap<u64, VideoEntry>,
     chapter_primary: HashMap<ChapterRef, Vec<u64>>,
     chapter_also: HashMap<ChapterRef, Vec<u64>>,
     book_overviews: HashMap<u8, Vec<u64>>,
     votd: HashMap<ChapterRef, Vec<VotdFlag>>,
     votd_by_day: HashMap<u16, DailyPassage>,
-    trending: HashMap<ChapterRef, Vec<String>>,
+    /// Chapters bible-api already sorted for us, with their trending queries.
+    server_chapters: HashMap<ChapterRef, (ChapterVideos, Vec<String>)>,
+    video_hints: HashMap<ChapterRef, usize>,
+    art_hints: HashMap<ChapterRef, usize>,
 }
 
 impl CompanionIndex {
-    /// Load optional `videos.json`, `votd.json` (or `votd-*.json`), and
-    /// `trending.json` from `dir`. Missing files are silently skipped.
-    pub fn load_dir(dir: &Path) -> Self {
-        let mut idx = Self::default();
-        if !dir.is_dir() {
-            return idx;
-        }
-        let videos_path = dir.join("videos.json");
-        if let Ok(raw) = std::fs::read_to_string(&videos_path) {
-            let _ = idx.load_videos_json(&raw);
-        }
-        if let Some(votd_path) = find_votd_file(dir)
-            && let Ok(raw) = std::fs::read_to_string(&votd_path)
-        {
-            let _ = idx.load_votd_json(&raw);
-        }
-        if let Some(trending_path) = find_trending_file(dir)
-            && let Ok(raw) = std::fs::read_to_string(&trending_path)
-        {
-            let _ = idx.load_trending_json(&raw);
-        }
-        idx
+    /// Whether anything is known about videos.
+    pub fn has_videos(&self) -> bool {
+        self.has_catalog || !self.server_chapters.is_empty() || !self.video_hints.is_empty()
     }
 
-    pub fn has_videos(&self) -> bool {
-        self.has_videos
+    /// Whether a video catalog was loaded and sorted here.
+    pub fn has_catalog(&self) -> bool {
+        self.has_catalog
     }
 
     pub fn has_votd(&self) -> bool {
@@ -245,20 +230,40 @@ impl CompanionIndex {
         })
     }
 
-    pub fn has_any(&self) -> bool {
-        self.has_videos || self.has_flags
+    /// Per-chapter totals, known before a chapter itself is fetched.
+    pub fn set_hints(&mut self, art: &[(ChapterRef, usize)], videos: &[(ChapterRef, usize)]) {
+        self.art_hints = art.iter().copied().collect();
+        self.video_hints = videos.iter().copied().collect();
     }
 
-    pub fn video_count(&self) -> usize {
-        self.videos.len()
+    pub fn art_hint(&self, chapter: ChapterRef) -> usize {
+        self.art_hints.get(&chapter).copied().unwrap_or(0)
+    }
+
+    pub fn set_server_chapter(
+        &mut self,
+        chapter: ChapterRef,
+        videos: ChapterVideos,
+        trending: Vec<String>,
+    ) {
+        self.server_chapters.insert(chapter, (videos, trending));
     }
 
     pub fn chapter_video_count(&self, chapter: ChapterRef) -> usize {
-        self.chapter_primary.get(&chapter).map_or(0, Vec::len)
-            + self.chapter_also.get(&chapter).map_or(0, Vec::len)
+        if let Some((videos, _)) = self.server_chapters.get(&chapter) {
+            videos.chapter_count()
+        } else if self.has_catalog {
+            self.chapter_primary.get(&chapter).map_or(0, Vec::len)
+                + self.chapter_also.get(&chapter).map_or(0, Vec::len)
+        } else {
+            self.video_hints.get(&chapter).copied().unwrap_or(0)
+        }
     }
 
     pub fn videos_for(&self, chapter: ChapterRef) -> ChapterVideos {
+        if let Some((videos, _)) = self.server_chapters.get(&chapter) {
+            return videos.clone();
+        }
         let lookup = |ids: Option<&Vec<u64>>| -> Vec<VideoEntry> {
             ids.into_iter()
                 .flatten()
@@ -286,35 +291,26 @@ impl CompanionIndex {
     pub fn flags_for(&self, chapter: ChapterRef) -> ChapterFlags {
         ChapterFlags {
             votd: self.votd.get(&chapter).cloned().unwrap_or_default(),
-            trending: self.trending.get(&chapter).cloned().unwrap_or_default(),
+            trending: self
+                .server_chapters
+                .get(&chapter)
+                .map(|(_, trending)| trending.clone())
+                .unwrap_or_default(),
         }
     }
 
-    pub fn load_videos_json(&mut self, json: &str) -> anyhow::Result<()> {
-        let doc: VideosFile = serde_json::from_str(json)?;
-        let mut playlists_by_vid: HashMap<u64, Vec<String>> = HashMap::new();
-        for pl in doc.playlists {
-            let title = pl.title.trim().to_string();
-            if title.is_empty() {
-                continue;
-            }
-            for item in pl.videos {
-                if let Some(id) = item.bible_com_id {
-                    let entry = playlists_by_vid.entry(id).or_default();
-                    if !entry.contains(&title) {
-                        entry.push(title.clone());
-                    }
-                }
-            }
-        }
+    /// Sort a whole catalog into chapters.
+    pub fn set_catalog(&mut self, catalog: Vec<CatalogVideo>) {
+        self.videos.clear();
+        self.chapter_primary.clear();
+        self.chapter_also.clear();
+        self.book_overviews.clear();
 
         let mut prim_scored: HashMap<ChapterRef, Vec<(u8, usize, String, u64)>> = HashMap::new();
         let mut also_scored: HashMap<ChapterRef, Vec<(usize, String, u64)>> = HashMap::new();
 
-        for v in doc.videos {
-            let Some(bid) = v.bible_com_id else {
-                continue;
-            };
+        for v in catalog {
+            let bid = v.bible_com_id;
             let title = v.title.trim().to_string();
             let mut tagged_chapters: HashSet<ChapterRef> = HashSet::new();
             let mut book_only: HashSet<u8> = HashSet::new();
@@ -332,10 +328,8 @@ impl CompanionIndex {
             let entry = VideoEntry {
                 bible_com_id: bid,
                 title: title.clone(),
-                runtime_secs: v.runtime.unwrap_or(0),
-                orientation: v.orientation.unwrap_or_else(|| "landscape".into()),
-                playlists: playlists_by_vid.remove(&bid).unwrap_or_default(),
-                chapter_count: tagged_chapters.len(),
+                runtime_secs: v.runtime_secs,
+                playlists: Vec::new(),
             };
             self.videos.insert(bid, entry);
 
@@ -378,98 +372,36 @@ impl CompanionIndex {
             self.chapter_also
                 .insert(ch, rows.into_iter().map(|r| r.2).collect());
         }
-        self.has_videos = !self.videos.is_empty();
-        Ok(())
+        self.has_catalog = true;
     }
 
-    pub fn load_votd_json(&mut self, json: &str) -> anyhow::Result<()> {
-        let doc: VotdFile = serde_json::from_str(json)?;
-        let year = doc.year.unwrap_or(2026);
-        for row in doc.days {
-            if row.day == 0 || row.day > 366 {
+    /// Set the year's Verse of the Day calendar from `(day of year, passage id)`.
+    pub fn set_calendar(&mut self, year: u32, days: &[(u16, String)]) {
+        self.votd.clear();
+        self.votd_by_day.clear();
+        for (day, passage_id) in days {
+            let day = *day;
+            if day == 0 || day > 366 {
                 continue;
             }
-            if let Some((book, Some(ch))) = parse_usfm_passage(&row.passage_id) {
-                let cref = ChapterRef::new(book, ch);
-                self.votd.entry(cref).or_default().push(VotdFlag {
-                    day: row.day,
-                    date_label: format_day_of_year(year, row.day),
-                    passage_id: row.passage_id.trim().to_uppercase(),
-                    has_art: row.has_art.unwrap_or(false),
-                });
+            if let Some((book, Some(ch))) = parse_usfm_passage(passage_id) {
+                self.votd
+                    .entry(ChapterRef::new(book, ch))
+                    .or_default()
+                    .push(VotdFlag {
+                        day,
+                        date_label: format_day_of_year(year, day),
+                        passage_id: passage_id.trim().to_uppercase(),
+                    });
             }
-            if let Some(daily) = DailyPassage::parse_usfm(&row.passage_id) {
-                self.votd_by_day.insert(row.day, daily);
+            if let Some(daily) = DailyPassage::parse_usfm(passage_id) {
+                self.votd_by_day.insert(day, daily);
             }
         }
         for list in self.votd.values_mut() {
             list.sort_by_key(|f| f.day);
         }
-        if !self.votd.is_empty() {
-            self.has_flags = true;
-        }
-        Ok(())
     }
-
-    pub fn load_trending_json(&mut self, json: &str) -> anyhow::Result<()> {
-        let doc: TrendingFile = serde_json::from_str(json)?;
-        for q in doc.queries {
-            let text = q.text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            for (book, c1, c2) in extract_title_chapter_refs(text) {
-                let max_ch = bible_core::book_by_num(book).map_or(0, |b| b.chapters);
-                for ch in c1..=c2.min(max_ch) {
-                    let cref = ChapterRef::new(book, ch);
-                    let list = self.trending.entry(cref).or_default();
-                    if !list.iter().any(|existing| existing == text) {
-                        list.push(text.to_string());
-                    }
-                }
-            }
-        }
-        if !self.trending.is_empty() {
-            self.has_flags = true;
-        }
-        Ok(())
-    }
-}
-
-fn find_votd_file(dir: &Path) -> Option<std::path::PathBuf> {
-    let direct = dir.join("votd.json");
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let mut matches: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("votd-") && n.ends_with(".json"))
-        })
-        .collect();
-    matches.sort();
-    matches.pop()
-}
-
-fn find_trending_file(dir: &Path) -> Option<std::path::PathBuf> {
-    let direct = dir.join("trending.json");
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let sub = dir.join("trending");
-    if sub.is_dir() {
-        let mut matches: Vec<_> = std::fs::read_dir(&sub)
-            .ok()?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
-            .collect();
-        matches.sort();
-        return matches.pop();
-    }
-    None
 }
 
 fn parse_usfm_passage(pid: &str) -> Option<(u8, Option<u16>)> {
@@ -633,63 +565,6 @@ pub fn format_day_of_year(year: u32, day: u16) -> String {
     format!("{day} Dec")
 }
 
-#[derive(Deserialize)]
-struct VideosFile {
-    #[serde(default)]
-    videos: Vec<RawVideo>,
-    #[serde(default)]
-    playlists: Vec<RawPlaylist>,
-}
-
-#[derive(Deserialize)]
-struct RawVideo {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    passage_ids: Vec<String>,
-    runtime: Option<u32>,
-    orientation: Option<String>,
-    bible_com_id: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct RawPlaylist {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    videos: Vec<RawPlaylistVideo>,
-}
-
-#[derive(Deserialize)]
-struct RawPlaylistVideo {
-    bible_com_id: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct VotdFile {
-    year: Option<u32>,
-    #[serde(default)]
-    days: Vec<RawVotdDay>,
-}
-
-#[derive(Deserialize)]
-struct RawVotdDay {
-    day: u16,
-    passage_id: String,
-    has_art: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct TrendingFile {
-    #[serde(default)]
-    queries: Vec<RawTrendingQuery>,
-}
-
-#[derive(Deserialize)]
-struct RawTrendingQuery {
-    text: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,27 +578,35 @@ mod tests {
         assert_eq!(format_day_of_year(2026, 365), "31 Dec");
     }
 
+    fn video(id: u64, title: &str, passages: &[&str], runtime: u32) -> CatalogVideo {
+        CatalogVideo {
+            bible_com_id: id,
+            title: title.into(),
+            runtime_secs: runtime,
+            passage_ids: passages.iter().map(|p| (*p).to_string()).collect(),
+        }
+    }
+
     #[test]
     fn classifies_primary_vs_also_mentions_and_flags() {
-        let videos_json = r#"{
-          "videos": [
-            {"title": "Genesis 1\t", "passage_ids": ["GEN.1.1", "GEN.2.1", "GEN.3.15"], "runtime": 310, "orientation": "landscape", "bible_com_id": 1001},
-            {"title": "John 1", "passage_ids": ["GEN.1.1", "JHN.1.1"], "runtime": 420, "orientation": "landscape", "bible_com_id": 1002},
-            {"title": "Creation Theme", "passage_ids": ["GEN.1.1", "PSA.8.1", "JHN.1.1", "COL.1.16"], "runtime": 288, "orientation": "landscape", "bible_com_id": 1003},
-            {"title": "Psalms Overview", "passage_ids": ["PSA"], "runtime": 500, "orientation": "landscape", "bible_com_id": 1004}
-          ],
-          "playlists": [
-            {"title": "Visual Commentaries", "videos": [{"bible_com_id": 1001}, {"bible_com_id": 1002}]}
-          ]
-        }"#;
-        let votd_json =
-            r#"{"year": 2026, "days": [{"day": 12, "passage_id": "GEN.1.3", "has_art": true}]}"#;
-        let trending_json = r#"{"queries": [{"text": "psalms 91"}, {"text": "genesis 1"}]}"#;
-
         let mut idx = CompanionIndex::default();
-        idx.load_videos_json(videos_json).unwrap();
-        idx.load_votd_json(votd_json).unwrap();
-        idx.load_trending_json(trending_json).unwrap();
+        idx.set_catalog(vec![
+            video(
+                1001,
+                "Genesis 1\t",
+                &["GEN.1.1", "GEN.2.1", "GEN.3.15"],
+                310,
+            ),
+            video(1002, "John 1", &["GEN.1.1", "JHN.1.1"], 420),
+            video(
+                1003,
+                "Creation Theme",
+                &["GEN.1.1", "PSA.8.1", "JHN.1.1", "COL.1.16"],
+                288,
+            ),
+            video(1004, "Psalms Overview", &["PSA"], 500),
+        ]);
+        idx.set_calendar(2026, &[(12, "GEN.1.3".into())]);
 
         let gen1 = idx.videos_for(ChapterRef::new(1, 1));
         assert_eq!(gen1.primary.len(), 1);
@@ -733,7 +616,6 @@ mod tests {
             gen1.primary[0].watch_url(),
             "https://www.bible.com/en/videos/1001"
         );
-        assert_eq!(gen1.primary[0].playlists, vec!["Visual Commentaries"]);
         assert_eq!(gen1.also_mentions.len(), 2);
         assert_eq!(gen1.also_mentions[0].title, "John 1");
 
@@ -748,10 +630,19 @@ mod tests {
 
         let gen1_flags = idx.flags_for(ChapterRef::new(1, 1));
         assert_eq!(gen1_flags.votd[0].label(), "Verse of the day on 12 Jan");
-        assert!(gen1_flags.is_trending());
+        assert!(!gen1_flags.is_trending());
+    }
 
-        let psa91_flags = idx.flags_for(ChapterRef::new(19, 91));
-        assert!(psa91_flags.is_trending());
+    #[test]
+    fn server_chapters_and_hints_take_over_from_the_catalog() {
+        let chapter = ChapterRef::new(43, 1);
+        let mut idx = CompanionIndex::default();
+        idx.set_hints(&[(chapter, 4)], &[(chapter, 7)]);
+        assert_eq!(idx.art_hint(chapter), 4);
+        assert_eq!(idx.chapter_video_count(chapter), 7);
+        idx.set_server_chapter(chapter, ChapterVideos::default(), vec!["john 1".into()]);
+        assert_eq!(idx.chapter_video_count(chapter), 0);
+        assert!(idx.flags_for(chapter).is_trending());
     }
 
     #[test]
@@ -785,20 +676,25 @@ mod tests {
             "John 3:16"
         );
 
-        let votd_json = r#"{
-          "year": 2026,
-          "days": [
-            {"day": 1, "passage_id": "ISA.43.18-19", "has_art": true},
-            {"day": 2, "passage_id": "2CO.4.16", "has_art": false},
-            {"day": 365, "passage_id": "JHN.3.16", "has_art": true}
-          ]
-        }"#;
         let mut idx = CompanionIndex::default();
         assert!(!idx.has_votd());
-        idx.load_votd_json(votd_json).unwrap();
+        idx.set_calendar(
+            2026,
+            &[
+                (101, "ISA.43.18-19".into()),
+                (102, "2CO.4.16".into()),
+                (365, "JHN.3.16".into()),
+            ],
+        );
         assert!(idx.has_votd());
-        assert_eq!(idx.votd_for_day(1), Some(DailyPassage::new(23, 43, 18, 19)));
-        assert_eq!(idx.votd_for_day(2), Some(DailyPassage::new(47, 4, 16, 16)));
+        assert_eq!(
+            idx.votd_for_day(101),
+            Some(DailyPassage::new(23, 43, 18, 19))
+        );
+        assert_eq!(
+            idx.votd_for_day(102),
+            Some(DailyPassage::new(47, 4, 16, 16))
+        );
         assert_eq!(idx.votd_for_day(3), None);
         // Leap day 366 falls back to 365 when 366 is absent.
         assert_eq!(

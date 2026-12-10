@@ -1,4 +1,4 @@
-//! Personal reading companion UI: inspector tabs (`Notes | Images | Watch`),
+//! Reading companion UI: inspector tabs (`Notes | Images | Watch`),
 //! chapter header pills & quiet flags (VOTD / trending), Watch link-out tab,
 //! and Images tab with zero-jump placeholders and lazy CDN fetch.
 //!
@@ -6,12 +6,13 @@
 
 use std::sync::Arc;
 
-use bible_store::{DailyPassage, DesignMeta, VariantSize, VideoEntry};
+use bible_store::{DailyPassage, DesignMeta, VideoEntry};
 
-use crate::companion::{Companion, ThumbState, color_from_rgb, request_thumbs};
+use crate::companion::{self, Companion, Loading, ThumbState};
 use crate::library::{ImageLoadMode, InspectorTab};
 
 use super::*;
+use crate::companion::MAX_SHOWN_DESIGNS as MAX_SHOWN;
 
 impl ReaderView {
     /// Switch the right-hand inspector to `tab`, open it, and trigger lazy image
@@ -32,16 +33,14 @@ impl ReaderView {
             s.verse_art.last_inspector_tab = tab;
             s.save();
         });
-        if tab == InspectorTab::Images {
-            self.ensure_chapter_thumbs_requested(cx);
-        } else {
+        if tab != InspectorTab::Images {
             cx.update_global::<Companion, _>(|c, _| c.cancel_fetches());
         }
+        self.load_companion_for_chapter(cx);
         cx.notify();
     }
 
-    /// Open the Images inspector narrowed to library art for `passage` (exact match).
-    /// Makes zero image requests when `passage` has no exact art or image loading is Never.
+    /// Open the Images inspector narrowed to art for `passage` (exact match).
     pub(super) fn open_inspector_tab_for_passage(
         &mut self,
         passage: DailyPassage,
@@ -85,44 +84,35 @@ impl ReaderView {
             self.target_range = None;
         }
         self.art_focus_verse = self.art_focus_passage.map(|p| p.v_start);
-        if self.inspector_open && self.inspector_tab == InspectorTab::Images {
-            self.ensure_chapter_thumbs_requested(cx);
-        }
+        self.load_companion_for_chapter(cx);
     }
 
-    /// Kick off lazy thumbnail fetches ONLY while the Images panel is open.
+    /// Fetch what the current chapter and open panel call for. A server sends
+    /// its (cached) chapter data up front for counts and verse marks; direct
+    /// from YouVersion, nothing is requested until a panel is opened.
+    pub(super) fn load_companion_for_chapter(&mut self, cx: &mut Context<Self>) {
+        let chapter = self.chapter();
+        if cx.global::<Companion>().uses_server() {
+            companion::load_chapter(chapter, false, cx);
+        }
+        if self.inspector_open && self.inspector_tab == InspectorTab::Watch {
+            companion::load_videos(false, cx);
+        }
+        self.ensure_chapter_thumbs_requested(cx);
+    }
+
+    /// Load images ONLY while the Images panel is open.
     pub(super) fn ensure_chapter_thumbs_requested(&self, cx: &mut Context<Self>) {
         if !self.inspector_open || self.inspector_tab != InspectorTab::Images {
             return;
         }
-        let chapter = self.chapter();
-        let companion = cx.global::<Companion>();
-        let designs: Vec<DesignMeta> = match self.art_focus_passage {
-            Some(passage) if passage.chapter_ref() == chapter => {
-                companion.exact_passage_designs(passage)
-            }
-            _ => companion.chapter_designs(chapter).to_vec(),
-        };
-        let variants: Vec<(i64, VariantSize)> = designs
-            .iter()
-            .filter_map(|d| {
-                let sz = self
-                    .selected_variants
-                    .get(&d.id)
-                    .copied()
-                    .or_else(|| d.preferred_thumb())?;
-                Some((d.id, sz))
-            })
-            .collect();
-        if !variants.is_empty() {
-            request_thumbs(chapter, variants, cx);
-        }
+        companion::show_art(self.chapter(), self.art_focus_passage, cx);
     }
 
     /// Quiet chapter header row under the big chapter number:
     /// clickable counts (`▣ N images`, `▶ M videos`) + quiet flags
     /// (`Verse of the day on 12 Jan`, `Trending this week`).
-    /// Returns `None` when no personal companion data exists for this chapter.
+    /// Returns `None` when nothing is known about this chapter.
     pub(super) fn render_chapter_companion_bar(
         &self,
         right: bool,
@@ -229,8 +219,8 @@ impl ReaderView {
         Some(row)
     }
 
-    /// Inspector header: plain `NOTES · <abbrev>` when no personal data exists,
-    /// or `Notes | Images | Watch` tabs when personal companion data is loaded.
+    /// Inspector header: plain `NOTES · <abbrev>` without an app key, or
+    /// `Notes | Images | Watch` tabs with one.
     pub(super) fn render_inspector_header(
         &self,
         abbrev: &str,
@@ -337,7 +327,7 @@ impl ReaderView {
     }
 
     /// `Images` tab body: one card per design grouped by verse, with fixed
-    /// aspect-ratio placeholder colors, variant toggles, and lazy CDN thumbnails.
+    /// aspect-ratio placeholders and lazy thumbnails.
     pub(super) fn render_images_tab(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let chapter = self.chapter();
@@ -347,10 +337,8 @@ impl ReaderView {
             .art_focus_passage
             .filter(|p| p.chapter_ref() == chapter);
         let chapter_total = companion.chapter_art_count(chapter);
-        let designs: Vec<DesignMeta> = match daily_focus {
-            Some(passage) => companion.exact_passage_designs(passage),
-            None => companion.chapter_designs(chapter).to_vec(),
-        };
+        let (designs, shown_total) = companion.shown_designs(chapter, daily_focus);
+        let loading = companion.art_loading(chapter);
 
         let mut list = div()
             .id("inspector-images")
@@ -390,7 +378,7 @@ impl ReaderView {
                                 .child(passage.label()),
                         ),
                 );
-            if chapter_total > designs.len() {
+            if chapter_total > shown_total {
                 banner = banner.child(
                     Button::new("show-all-chapter-art")
                         .label(format!("All {chapter_total}"))
@@ -407,16 +395,30 @@ impl ReaderView {
         }
 
         if designs.is_empty() {
-            let empty_msg = match daily_focus {
-                Some(passage) => format!("No library art for {passage}."),
-                None => "No verse art for this chapter.".into(),
+            let message = match (&loading, daily_focus) {
+                (Loading::InFlight, _) => "Loading verse art…".to_string(),
+                (Loading::Failed(why), _) => why.clone(),
+                (Loading::Idle, Some(passage)) => format!("No verse art for {passage}."),
+                (Loading::Idle, None) => "No verse art for this chapter.".into(),
             };
-            return list.child(
+            list = list.child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(empty_msg),
+                    .child(message),
             );
+            if matches!(loading, Loading::Failed(_)) {
+                list = list.child(
+                    Button::new("retry-art")
+                        .label("Try again")
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            companion::load_chapter(chapter, true, cx);
+                            this.ensure_chapter_thumbs_requested(cx);
+                        })),
+                );
+            }
+            return list;
         }
 
         if load_mode == ImageLoadMode::Never {
@@ -500,6 +502,11 @@ impl ReaderView {
             list = list.child(section);
         }
 
+        let footer = if shown_total > MAX_SHOWN {
+            format!("Showing {MAX_SHOWN} of {shown_total} · Verse art © YouVersion")
+        } else {
+            "Verse art © YouVersion".to_string()
+        };
         list.child(
             div()
                 .pt_2()
@@ -507,30 +514,18 @@ impl ReaderView {
                 .border_color(theme.border)
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Verse art © YouVersion · personal build"),
+                .child(footer),
         )
     }
 
     fn render_design_card(&self, design: &DesignMeta, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let active_variant = self
-            .selected_variants
-            .get(&design.id)
-            .copied()
-            .or_else(|| design.preferred_thumb())
-            .unwrap_or(VariantSize {
-                width: 1280,
-                height: 1280,
-            });
         // Fixed height from aspect ratio (panel inner width ~248pt) -> zero layout jump.
         let card_w = 248.0_f32;
-        let card_h = (card_w / active_variant.aspect_ratio()).clamp(140.0, 360.0);
-        let placeholder_bg = color_from_rgb(design.color);
+        let card_h = (card_w / design.size.aspect_ratio()).clamp(140.0, 360.0);
+        let placeholder_bg = theme.muted;
 
-        let state = cx
-            .global::<Companion>()
-            .thumb_state(design.id, active_variant)
-            .cloned();
+        let state = cx.global::<Companion>().thumb_state(design.id).cloned();
 
         let image_box: AnyElement = match state {
             Some(ThumbState::Ready(image)) => div()
@@ -605,36 +600,11 @@ impl ReaderView {
                 .into_any_element(),
         };
 
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_1()
+        let footer = div()
             .pt_1()
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(design.attribution.clone());
-
-        if design.variants.len() > 1 {
-            let design_id = design.id;
-            let variants = design.variants.clone();
-            let cur_ix = variants
-                .iter()
-                .position(|v| *v == active_variant)
-                .unwrap_or(0);
-            let next_variant = variants[(cur_ix + 1) % variants.len()];
-            footer = footer.child(
-                Button::new(("variant-toggle", design.id as usize))
-                    .label(active_variant.chip_label())
-                    .ghost()
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_variants.insert(design_id, next_variant);
-                        this.ensure_chapter_thumbs_requested(cx);
-                        cx.notify();
-                    })),
-            );
-        }
 
         div()
             .flex()
@@ -654,6 +624,7 @@ impl ReaderView {
         let theme = cx.theme().clone();
         let chapter = self.chapter();
         let videos = cx.global::<Companion>().chapter_videos(chapter);
+        let loading = cx.global::<Companion>().video_loading(chapter);
 
         let mut list = div()
             .id("inspector-watch")
@@ -665,12 +636,32 @@ impl ReaderView {
             .p_3();
 
         if videos.is_empty() {
-            return list.child(
+            let message = match &loading {
+                Loading::InFlight => "Loading videos…".to_string(),
+                Loading::Failed(why) => why.clone(),
+                Loading::Idle => "No videos tagged to this chapter.".into(),
+            };
+            list = list.child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No videos tagged to this chapter."),
+                    .child(message),
             );
+            if matches!(loading, Loading::Failed(_)) {
+                list = list.child(
+                    Button::new("retry-videos")
+                        .label("Try again")
+                        .small()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if cx.global::<Companion>().uses_server() {
+                                companion::load_chapter(chapter, true, cx);
+                            } else {
+                                companion::load_videos(true, cx);
+                            }
+                        })),
+                );
+            }
+            return list;
         }
 
         if !videos.primary.is_empty() {

@@ -1,14 +1,10 @@
 //! Builds translation databases from USFM sources.
 //!
-//! Usage:
-//!   bible-import [SOURCES_DIR] [OUT_DIR] [ABBREV...]
-//!   bible-import --verse-art <PATH/verse-art.jsonl> [--out <PATH/art.db>]
-//!
+//! Usage: bible-import [SOURCES_DIR] [OUT_DIR] [ABBREV...]
 //! Defaults: data/sources data/build, all known translations plus study.db
 //! (topics and cross-references). Name "study" among the abbreviations to
 //! build only that.
 
-mod art;
 mod study;
 mod topical;
 mod usfm;
@@ -49,21 +45,6 @@ const SOURCES: &[Source] = &[
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(pos) = args.iter().position(|a| a == "--verse-art") {
-        let jsonl = args.get(pos + 1).map(PathBuf::from).context(
-            "usage: bible-import --verse-art <path/to/verse-art.jsonl> [--out <path/to/art.db>]",
-        )?;
-        let out = if let Some(out_pos) = args.iter().position(|a| a == "--out") {
-            args.get(out_pos + 1)
-                .map(PathBuf::from)
-                .context("--out requires a path")?
-        } else {
-            PathBuf::from("data/build/personal/art.db")
-        };
-        art::import(&jsonl, &out).context("importing verse art")?;
-        return Ok(());
-    }
-
     let sources_dir = PathBuf::from(args.first().map_or("data/sources", String::as_str));
     let out_dir = PathBuf::from(args.get(1).map_or("data/build", String::as_str));
     let only: Vec<String> = args.iter().skip(2).map(|s| s.to_uppercase()).collect();

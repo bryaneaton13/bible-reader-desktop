@@ -93,6 +93,11 @@ fn resolve_key(settings: &Settings) -> (String, KeySource) {
     (String::new(), KeySource::None)
 }
 
+/// The app key in use, or empty.
+pub fn app_key(settings: &Settings) -> String {
+    resolve_key(settings).0
+}
+
 impl Remote {
     fn build(settings: &Settings, session: Option<Session>) -> Self {
         let (key, key_source) = resolve_key(settings);
@@ -174,6 +179,7 @@ pub fn reload(cx: &mut App) {
     let session = cx.try_global::<Remote>().and_then(|r| r.session.clone());
     cx.set_global(Remote::build(&settings, session));
     refresh_catalog(cx);
+    crate::companion::sync(cx);
 }
 
 /// Run `f` on the background executor with the source, renewing the access

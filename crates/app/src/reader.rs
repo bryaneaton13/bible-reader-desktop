@@ -320,7 +320,8 @@ pub struct ReaderView {
     inspector_open: bool,
     inspector_tab: InspectorTab,
     /// Per-design chosen variant size in the Images panel.
-    selected_variants: HashMap<i64, bible_store::VariantSize>,
+    /// The companion feed this view last loaded from.
+    companion_generation: u64,
     /// Verse last clicked via an art glyph or heading in the Images panel.
     art_focus_verse: Option<u16>,
     /// Inclusive passage target when opened from Verse of the Day (for range highlight).
@@ -457,8 +458,16 @@ impl ReaderView {
             // Sign-in and catalog changes repaint; a changed key or session can
             // turn a failed chapter into a loadable one on retry.
             cx.observe_global::<remote::Remote>(|_, cx| cx.notify()),
-            // Personal companion thumbnails repaint as they decode.
-            cx.observe_global::<crate::companion::Companion>(|_, cx| cx.notify()),
+            // Verse art repaints as it arrives; a changed key or server
+            // means loading the chapter again.
+            cx.observe_global::<crate::companion::Companion>(|this, cx| {
+                let generation = cx.global::<crate::companion::Companion>().generation();
+                if this.companion_generation != generation {
+                    this.companion_generation = generation;
+                    this.load_companion_for_chapter(cx);
+                }
+                cx.notify();
+            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 if cx.global::<Settings>().appearance == Appearance::System {
                     crate::appearance::reapply(window, cx);
@@ -496,7 +505,7 @@ impl ReaderView {
             selected_note: None,
             inspector_open: false,
             inspector_tab: initial_tab,
-            selected_variants: HashMap::new(),
+            companion_generation: cx.global::<crate::companion::Companion>().generation(),
             art_focus_verse: None,
             target_range: None,
             art_focus_passage: None,
@@ -791,8 +800,8 @@ impl ReaderView {
         self.scroll_to_top_if_no_verse(verse);
     }
 
-    /// Open a daily verse (single verse or range) and, when personal art is loaded,
-    /// show exact-passage art beside it (fetching images only once opened).
+    /// Open a daily verse (single verse or range) and, with an app key, show
+    /// that passage's art beside it.
     pub fn open_daily_verse(&mut self, passage: DailyPassage, cx: &mut Context<Self>) {
         let has_art = cx.global::<crate::companion::Companion>().has_art();
         self.target_range = Some(passage);
@@ -1594,7 +1603,7 @@ impl ReaderView {
                             this.close_inspector(cx);
                         } else {
                             this.inspector_open = true;
-                            this.ensure_chapter_thumbs_requested(cx);
+                            this.load_companion_for_chapter(cx);
                             cx.notify();
                         }
                     })),
@@ -3428,7 +3437,7 @@ impl Render for ReaderView {
                     this.close_inspector(cx);
                 } else {
                     this.inspector_open = true;
-                    this.ensure_chapter_thumbs_requested(cx);
+                    this.load_companion_for_chapter(cx);
                     cx.notify();
                 }
             }))
@@ -4789,64 +4798,63 @@ mod tests {
         });
     }
 
-    #[gpui_kit::test]
-    fn companion_pills_open_images_and_watch_tabs_offline(cx: &mut TestAppContext) {
+    /// A companion holding synthetic data and no feed, so nothing is requested.
+    fn companion_with(
+        name: &str,
+        art: &[(u16, u16)],
+        votd: &[(u16, &str)],
+    ) -> crate::companion::Companion {
         let dir = std::env::temp_dir().join(format!(
-            "bible-reader-companion-ui-test-{}",
+            "bible-reader-{name}-ui-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let personal = dir.join("personal");
-        let cache = dir.join("cache");
-        std::fs::create_dir_all(&personal).unwrap();
+        let mut companion = crate::companion::Companion::empty(dir, 50);
+        let chapter = ChapterRef::new(43, 1);
+        let designs = art
+            .iter()
+            .enumerate()
+            .map(|(ix, (v_start, v_end))| bible_store::DesignMeta {
+                id: 500 + ix as i64,
+                book: 43,
+                chapter: 1,
+                v_start: *v_start,
+                v_end: *v_end,
+                size: bible_store::VariantSize {
+                    width: 1280,
+                    height: 1280,
+                },
+                url: "http://127.0.0.1:9/never".into(),
+                attribution: "© Synthetic".into(),
+            })
+            .collect();
+        companion.apply_images(chapter, designs);
+        companion.apply_calendar(
+            2026,
+            bible_store::feeds::Calendar {
+                days: votd.iter().map(|(d, p)| (*d, (*p).to_string())).collect(),
+                ..Default::default()
+            },
+        );
+        companion
+    }
 
-        // Synthetic art.db with one design on John 1:1 (default starting chapter).
-        let mut w = bible_store::ArtWriter::create(
-            &personal.join("art.db"),
-            "2026-12-09T00:00:00Z",
-            "synthetic",
-            "http://127.0.0.1:9",
-        )
-        .unwrap();
-        w.add_design(&bible_store::NewDesign {
-            id: 501,
-            book: 43,
-            chapter: 1,
-            v_start: 1,
-            v_end: 1,
-            color: 0x336699,
-            blur: vec![80; 27],
-            attribution: "© Synthetic".into(),
-            rank: 0,
-            variants: vec![bible_store::NewVariant {
-                width: 1280,
-                height: 1280,
-                token: "eyJhbGciOiJFUzI1NiJ9.c3ludGg.c2ln".into(),
-            }],
-        })
-        .unwrap();
-        w.finish().unwrap();
-
-        std::fs::write(
-            personal.join("videos.json"),
-            r#"{"videos":[{"title":"John 1","passage_ids":["JHN.1.1"],"runtime":300,"orientation":"landscape","bible_com_id":99901}],"playlists":[]}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            personal.join("votd.json"),
-            r#"{"year":2026,"days":[{"day":12,"passage_id":"JHN.1.1","has_art":true}]}"#,
-        )
-        .unwrap();
-
-        let p_clone = personal.clone();
-        let c_clone = cache.clone();
+    #[gpui_kit::test]
+    fn companion_pills_open_images_and_watch_tabs_offline(cx: &mut TestAppContext) {
+        // One design and one video on John 1:1 (the default starting chapter).
+        let mut companion = companion_with("companion", &[(1, 1)], &[(12, "JHN.1.1")]);
+        companion.apply_videos(vec![bible_store::CatalogVideo {
+            bible_com_id: 99901,
+            title: "John 1".into(),
+            runtime_secs: 300,
+            passage_ids: vec!["JHN.1.1".into()],
+        }]);
         let Some((window, view)) = open_with(cx, move |cx| {
             cx.update_global::<Settings, _>(|s, _| {
                 s.verse_art.load_images = crate::library::ImageLoadMode::Never;
             });
-            cx.set_global(crate::companion::Companion::from_dir(&p_clone, c_clone, 50));
+            cx.set_global(companion);
         }) else {
-            let _ = std::fs::remove_dir_all(&dir);
             return;
         };
 
@@ -4873,68 +4881,24 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert_eq!(v.inspector_tab, InspectorTab::Notes);
         });
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui_kit::test]
     fn daily_verse_opens_exact_passage_art_handles_ranges_no_art_and_rollover(
         cx: &mut TestAppContext,
     ) {
-        let dir = std::env::temp_dir().join(format!(
-            "bible-reader-daily-verse-ui-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let personal = dir.join("personal");
-        let cache = dir.join("cache");
-        std::fs::create_dir_all(&personal).unwrap();
-
-        // Synthetic art.db: exact range design on JHN 1:1-2 and another design on JHN 1:5;
-        // JHN 1:3 has no exact art.
-        let mut w = bible_store::ArtWriter::create(
-            &personal.join("art.db"),
-            "2026-12-09T00:00:00Z",
-            "synthetic",
-            "http://127.0.0.1:9",
-        )
-        .unwrap();
-        for (id, vs, ve) in [(601, 1, 2), (602, 5, 5)] {
-            w.add_design(&bible_store::NewDesign {
-                id,
-                book: 43,
-                chapter: 1,
-                v_start: vs,
-                v_end: ve,
-                color: 0x224466,
-                blur: vec![60; 27],
-                attribution: "© Synthetic".into(),
-                rank: 0,
-                variants: vec![bible_store::NewVariant {
-                    width: 1280,
-                    height: 1280,
-                    token: "eyJhbGciOiJFUzI1NiJ9.c3ludGg.c2ln".into(),
-                }],
-            })
-            .unwrap();
-        }
-        w.finish().unwrap();
-
-        std::fs::write(
-            personal.join("votd.json"),
-            r#"{"year":2026,"days":[{"day":1,"passage_id":"JHN.1.1-2","has_art":true},{"day":2,"passage_id":"JHN.1.3","has_art":false}]}"#,
-        )
-        .unwrap();
-
-        let p_clone = personal.clone();
-        let c_clone = cache.clone();
+        // Art on exactly JHN 1:1-2 and on JHN 1:5; none for JHN 1:3.
+        let companion = companion_with(
+            "daily-verse",
+            &[(1, 2), (5, 5)],
+            &[(1, "JHN.1.1-2"), (2, "JHN.1.3")],
+        );
         let Some((window, view)) = open_with(cx, move |cx| {
             cx.update_global::<Settings, _>(|s, _| {
                 s.verse_art.load_images = crate::library::ImageLoadMode::Never;
             });
-            cx.set_global(crate::companion::Companion::from_dir(&p_clone, c_clone, 50));
+            cx.set_global(companion);
         }) else {
-            let _ = std::fs::remove_dir_all(&dir);
             return;
         };
 
@@ -4972,12 +4936,81 @@ mod tests {
             assert_eq!(v.target_range, Some(day2));
             assert_eq!(v.art_focus_passage, Some(day2));
         });
+    }
 
-        let _ = std::fs::remove_dir_all(&dir);
+    /// A stand-in bible-api on this machine, recording each request's head.
+    fn serve_chapter_guide() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    head.push_str(&line);
+                    line.clear();
+                }
+                let body = if head.starts_with("GET /api/v1/chapter-guide/") {
+                    r#"{"art":{"groups":[{"vStart":1,"vEnd":1,"items":[{"sha256":"aa","width":1280,"height":1280,"attribution":"Synthetic","thumbUrl":"http://127.0.0.1:9/a"}]}]},
+                        "videos":{"primary":[{"bibleComId":7,"title":"Synthetic"}],"alsoMentions":[],"bookOverviews":[]},
+                        "flags":{"trending":[]}}"#
+                } else {
+                    r#"{"votd":[],"art":{"JHN.1":1},"videos":{"JHN.1":1}}"#
+                };
+                log.lock().unwrap().push(head);
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, seen)
     }
 
     #[gpui_kit::test]
-    fn daily_verse_without_personal_data_keeps_inspector_closed(cx: &mut TestAppContext) {
+    fn a_configured_server_fills_the_chapter_using_the_app_key(cx: &mut TestAppContext) {
+        let (url, seen) = serve_chapter_guide();
+        let companion = companion_with("server", &[], &[]);
+        let Some((window, view)) = open_with(cx, move |cx| {
+            cx.update_global::<Settings, _>(|s, _| {
+                s.youversion.app_key = "test-key".into();
+                s.youversion.server_url = url;
+                s.verse_art.load_images = crate::library::ImageLoadMode::Never;
+            });
+            cx.set_global(companion);
+            crate::companion::sync(cx);
+        }) else {
+            return;
+        };
+        cx.run_until_parked();
+
+        with_window(window, cx, |window, cx| {
+            assert!(window.try_find("chapter-watch-pill").is_some());
+            window.click("chapter-art-pill", cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.inspector_tab, InspectorTab::Images);
+        });
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .any(|h| h.starts_with("GET /api/v1/chapter-guide/JHN.1?"))
+        );
+        assert!(
+            seen.iter()
+                .all(|h| { h.to_ascii_lowercase().contains("x-yvp-app-key: test-key") })
+        );
+    }
+
+    #[gpui_kit::test]
+    fn daily_verse_without_an_app_key_keeps_inspector_closed(cx: &mut TestAppContext) {
         let Some((window, view)) = open(cx) else {
             return;
         };
