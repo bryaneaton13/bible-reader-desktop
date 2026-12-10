@@ -196,6 +196,7 @@ dependencies = [
  "bible-core",
  "bible-store",
  "bible-youversion",
+ "chrono",
  "gpui-kit",
  "gpui-tray",
  "image",

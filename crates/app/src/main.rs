@@ -18,12 +18,12 @@ mod tabs;
 mod translation_picker;
 mod tray;
 
-use bible_core::VerseId;
+use bible_store::DailyPassage;
 use gpui_kit::base::Root;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-use crate::library::{Appearance, FontPairing, Library, Settings, data_dir, verse_of_the_day};
+use crate::library::{Appearance, FontPairing, Library, Settings, daily_passage_today, data_dir};
 use crate::reader::ReaderView;
 
 actions!(
@@ -154,7 +154,10 @@ fn main() {
         cx.on_action(|_: &OpenReader, cx| open_reader(None, cx));
         cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));
         cx.on_action(|_: &OpenShortcuts, cx| shortcuts_window::open(cx));
-        cx.on_action(|_: &OpenVerseOfTheDay, cx| open_reader(Some(verse_of_the_day()), cx));
+        cx.on_action(|_: &OpenVerseOfTheDay, cx| {
+            tray::refresh_if_date_changed(cx);
+            open_reader(Some(daily_passage_today(cx)), cx);
+        });
         cx.on_action(tray::copy_verse_of_the_day);
         cx.on_action(|action: &SetAppearance, cx| set_appearance(action.appearance, cx));
         cx.on_action(|action: &SetFontPairing, cx| {
@@ -208,6 +211,7 @@ fn main() {
                     },
                 ),
                 MenuItem::action("Saved Verses", ShowSaved),
+                MenuItem::action("Verse of the Day", OpenVerseOfTheDay),
                 MenuItem::separator(),
                 MenuItem::action("Next Chapter", NextChapter),
                 MenuItem::action("Previous Chapter", PrevChapter),
@@ -343,8 +347,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     });
 }
 
-/// Focus the existing window or open a new one, optionally jumping to a verse.
-fn open_reader(verse: Option<VerseId>, cx: &mut App) {
+/// Focus the existing window or open a new one, optionally opening today's daily verse.
+fn open_reader(daily: Option<DailyPassage>, cx: &mut App) {
     cx.activate(true);
     let existing = cx.global::<MainWindow>();
     if let (Some(window), Some(view)) = (existing.0, existing.1.clone())
@@ -352,8 +356,8 @@ fn open_reader(verse: Option<VerseId>, cx: &mut App) {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
-        if let Some(v) = verse {
-            view.update(cx, |reader, cx| reader.go_to(v.chapter_ref(), Some(v), cx));
+        if let Some(passage) = daily {
+            view.update(cx, |reader, cx| reader.open_daily_verse(passage, cx));
         }
         return;
     }
@@ -375,8 +379,8 @@ fn open_reader(verse: Option<VerseId>, cx: &mut App) {
     });
     match opened {
         Ok((handle, view)) => {
-            if let Some(v) = verse {
-                view.update(cx, |reader, cx| reader.go_to(v.chapter_ref(), Some(v), cx));
+            if let Some(passage) = daily {
+                view.update(cx, |reader, cx| reader.open_daily_verse(passage, cx));
             }
             cx.set_global(MainWindow(handle.downcast::<Root>(), Some(view)));
         }

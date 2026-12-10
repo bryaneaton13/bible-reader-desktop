@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::companion::DailyPassage;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bible_core::{ChapterRef, VerseSet};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -187,6 +188,14 @@ impl ArtIndex {
 
     pub fn chapter_designs(&self, chapter: ChapterRef) -> &[DesignMeta] {
         self.chapters.get(&chapter).map_or(&[], Vec::as_slice)
+    }
+
+    /// Designs matching `passage` exactly (same book, chapter, `v_start`, and `v_end`).
+    pub fn exact_passage_designs(&self, passage: DailyPassage) -> Vec<&DesignMeta> {
+        self.chapter_designs(passage.chapter_ref())
+            .iter()
+            .filter(|d| d.v_start == passage.v_start && d.v_end == passage.v_end)
+            .collect()
     }
 
     /// All verses in `chapter` covered by at least one design.
@@ -585,6 +594,21 @@ mod tests {
         assert_eq!(
             orig_url,
             format!("{DEFAULT_CDN_BASE}/{jwt_pt}/1080x1920.jpg")
+        );
+
+        // Exact passage matching distinguishes single verse vs range.
+        assert_eq!(
+            idx.exact_passage_designs(DailyPassage::new(19, 34, 14, 14))
+                .len(),
+            1
+        );
+        assert!(
+            idx.exact_passage_designs(DailyPassage::new(19, 34, 14, 15))
+                .is_empty()
+        );
+        assert!(
+            idx.exact_passage_designs(DailyPassage::new(19, 34, 15, 15))
+                .is_empty()
         );
         std::fs::remove_dir_all(&dir).ok();
     }

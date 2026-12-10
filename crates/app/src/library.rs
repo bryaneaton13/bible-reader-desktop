@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use bible_core::{ChapterRef, VerseId};
-use bible_store::{Results, SearchRequest, Study, Translation, search};
+use bible_store::{
+    CompanionIndex, DailyPassage, Results, SearchRequest, Study, Translation, search,
+};
+use chrono::Datelike as _;
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 
@@ -648,13 +651,35 @@ const VERSES_OF_THE_DAY: &[(u8, u16, u16)] = &[
     (40, 28, 20),
 ];
 
-pub fn verse_of_the_day() -> VerseId {
-    let days = std::time::SystemTime::now()
+pub fn built_in_verse_of_the_day(unix_days: u64) -> VerseId {
+    let (b, c, v) = VERSES_OF_THE_DAY[(unix_days as usize) % VERSES_OF_THE_DAY.len()];
+    VerseId::new(b, c, v)
+}
+
+/// Resolve the daily passage for `(day_of_year, unix_days)`: uses the personal
+/// calendar when present for `day_of_year`, falling back to the built-in rotation.
+pub fn resolve_daily_passage(
+    companion: &CompanionIndex,
+    day_of_year: u16,
+    unix_days: u64,
+) -> DailyPassage {
+    companion
+        .votd_for_day(day_of_year)
+        .unwrap_or_else(|| DailyPassage::single(built_in_verse_of_the_day(unix_days)))
+}
+
+/// Today's daily passage: uses the personal calendar (local day-of-year) when
+/// present, keeping the built-in rotation unchanged as fallback without personal data.
+pub fn daily_passage_today(cx: &App) -> DailyPassage {
+    let day_of_year = chrono::Local::now().ordinal() as u16;
+    let unix_days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() / 86_400)
         .unwrap_or(0);
-    let (b, c, v) = VERSES_OF_THE_DAY[(days as usize) % VERSES_OF_THE_DAY.len()];
-    VerseId::new(b, c, v)
+    match cx.try_global::<crate::companion::Companion>() {
+        Some(companion) => resolve_daily_passage(companion.index(), day_of_year, unix_days),
+        None => DailyPassage::single(built_in_verse_of_the_day(unix_days)),
+    }
 }
 
 pub fn current_translation(cx: &App) -> &Translation {
@@ -662,4 +687,42 @@ pub fn current_translation(cx: &App) -> &Translation {
     let settings = cx.global::<Settings>();
     let ix = library.index_of(&settings.translation).unwrap_or(0);
     &library.translations[ix]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_passage_uses_personal_calendar_and_falls_back_to_builtin() {
+        let empty = CompanionIndex::default();
+        assert_eq!(
+            resolve_daily_passage(&empty, 1, 0),
+            DailyPassage::single(built_in_verse_of_the_day(0))
+        );
+        assert_eq!(
+            resolve_daily_passage(&empty, 343, 5),
+            DailyPassage::single(built_in_verse_of_the_day(5))
+        );
+
+        let mut with_cal = CompanionIndex::default();
+        with_cal
+            .load_votd_json(
+                r#"{"year":2026,"days":[{"day":1,"passage_id":"ISA.43.18-19","has_art":true},{"day":2,"passage_id":"2CO.4.16","has_art":false}]}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            resolve_daily_passage(&with_cal, 1, 0),
+            DailyPassage::new(23, 43, 18, 19)
+        );
+        assert_eq!(
+            resolve_daily_passage(&with_cal, 2, 0),
+            DailyPassage::new(47, 4, 16, 16)
+        );
+        // Day not in calendar falls back cleanly to built-in rotation.
+        assert_eq!(
+            resolve_daily_passage(&with_cal, 3, 7),
+            DailyPassage::single(built_in_verse_of_the_day(7))
+        );
+    }
 }

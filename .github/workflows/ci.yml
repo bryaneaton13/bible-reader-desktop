@@ -2,7 +2,7 @@ name: macOS Workspace Tests
 
 on:
   push:
-    branches: [feature/reading-companion]
+    branches: [feature/reading-companion, feature/daily-verse]
 
 jobs:
   test-macos:

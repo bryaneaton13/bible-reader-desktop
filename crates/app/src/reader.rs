@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use bible_core::{
     BOOKS, Block, BlockKind, ChapterRef, Note, NoteKind, Testament, VerseId, VerseSet,
 };
-use bible_store::{NewSaved, Passage, SavedVerse};
+use bible_store::{DailyPassage, NewSaved, Passage, SavedVerse};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -323,6 +323,10 @@ pub struct ReaderView {
     selected_variants: HashMap<i64, bible_store::VariantSize>,
     /// Verse last clicked via an art glyph or heading in the Images panel.
     art_focus_verse: Option<u16>,
+    /// Inclusive passage target when opened from Verse of the Day (for range highlight).
+    target_range: Option<DailyPassage>,
+    /// When set, the Images inspector narrows to exact-passage art for this daily verse.
+    art_focus_passage: Option<DailyPassage>,
     expanded_book: Option<u8>,
     sidebar_scroll: ScrollHandle,
     sidebar_focus: FocusHandle,
@@ -494,6 +498,8 @@ impl ReaderView {
             inspector_tab: initial_tab,
             selected_variants: HashMap::new(),
             art_focus_verse: None,
+            target_range: None,
+            art_focus_passage: None,
             palette_open: false,
             palette_opens: 0,
             palette,
@@ -783,6 +789,23 @@ impl ReaderView {
         self.tab_mut().navigate(Location { chapter, verse });
         self.show_active(cx);
         self.scroll_to_top_if_no_verse(verse);
+    }
+
+    /// Open a daily verse (single verse or range) and, when personal art is loaded,
+    /// show exact-passage art beside it (fetching images only once opened).
+    pub fn open_daily_verse(&mut self, passage: DailyPassage, cx: &mut Context<Self>) {
+        let has_art = cx.global::<crate::companion::Companion>().has_art();
+        self.target_range = Some(passage);
+        self.art_focus_passage = has_art.then_some(passage);
+        self.leave_saved_page();
+        self.tab_mut().navigate(Location {
+            chapter: passage.chapter_ref(),
+            verse: Some(passage.start_verse()),
+        });
+        self.show_active(cx);
+        if has_art {
+            self.open_inspector_tab_for_passage(passage, cx);
+        }
     }
 
     /// A fresh chapter opens at its title; show_active already scrolls to a verse.
@@ -1878,11 +1901,18 @@ impl ReaderView {
         } else {
             VerseSet::default()
         };
+        let target_end = self.target_range.and_then(|r| {
+            (pane.location.chapter == r.chapter_ref()
+                && pane.location.verse == Some(r.start_verse())
+                && r.is_range())
+            .then_some(r.v_end)
+        });
         let options = Options {
             red_letter: settings.red_letter,
             show_verse_numbers: settings.show_verse_numbers,
             italic_added: pane.translation == "KJV",
             target: pane.location.verse,
+            target_end,
             saved: cx.global::<Saved>().verses_in(pane_chapter),
             selected,
             art_verses,
@@ -3126,6 +3156,10 @@ impl ReaderView {
                     .focused_content()
                     .and_then(|c| c.notes.first())
                     .map(|n| n.id);
+            }
+            "daily" => {
+                let passage = crate::library::daily_passage_today(cx);
+                self.open_daily_verse(passage, cx);
             }
             // YouVersion fixtures (see remote::demo): a fake Bible with cached text.
             "yvdemo" => {
@@ -4841,5 +4875,120 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn daily_verse_opens_exact_passage_art_handles_ranges_no_art_and_rollover(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "bible-reader-daily-verse-ui-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let personal = dir.join("personal");
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&personal).unwrap();
+
+        // Synthetic art.db: exact range design on JHN 1:1-2 and another design on JHN 1:5;
+        // JHN 1:3 has no exact art.
+        let mut w = bible_store::ArtWriter::create(
+            &personal.join("art.db"),
+            "2026-12-09T00:00:00Z",
+            "synthetic",
+            "http://127.0.0.1:9",
+        )
+        .unwrap();
+        for (id, vs, ve) in [(601, 1, 2), (602, 5, 5)] {
+            w.add_design(&bible_store::NewDesign {
+                id,
+                book: 43,
+                chapter: 1,
+                v_start: vs,
+                v_end: ve,
+                color: 0x224466,
+                blur: vec![60; 27],
+                attribution: "© Synthetic".into(),
+                rank: 0,
+                variants: vec![bible_store::NewVariant {
+                    width: 1280,
+                    height: 1280,
+                    token: "eyJhbGciOiJFUzI1NiJ9.c3ludGg.c2ln".into(),
+                }],
+            })
+            .unwrap();
+        }
+        w.finish().unwrap();
+
+        std::fs::write(
+            personal.join("votd.json"),
+            r#"{"year":2026,"days":[{"day":1,"passage_id":"JHN.1.1-2","has_art":true},{"day":2,"passage_id":"JHN.1.3","has_art":false}]}"#,
+        )
+        .unwrap();
+
+        let p_clone = personal.clone();
+        let c_clone = cache.clone();
+        let Some((window, view)) = open_with(cx, move |cx| {
+            cx.update_global::<Settings, _>(|s, _| {
+                s.verse_art.load_images = crate::library::ImageLoadMode::Never;
+            });
+            cx.set_global(crate::companion::Companion::from_dir(&p_clone, c_clone, 50));
+        }) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        // Before opening daily verse, inspector stays closed (no image requests triggered).
+        view.read_with(cx, |v, _| {
+            assert!(!v.inspector_open);
+            assert!(v.art_focus_passage.is_none());
+        });
+
+        // Day 1: verse range JHN 1:1-2 with exact art beside it, plus button to show all chapter art.
+        let day1 = bible_store::DailyPassage::new(43, 1, 1, 2);
+        view.update(cx, |reader, cx| reader.open_daily_verse(day1, cx));
+        with_window(window, cx, |window, cx| {
+            assert!(window.try_find("show-all-chapter-art").is_some());
+            window.click("show-all-chapter-art", cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.inspector_open);
+            assert_eq!(v.inspector_tab, InspectorTab::Images);
+            assert_eq!(v.target(), Some(VerseId::new(43, 1, 1)));
+            assert_eq!(v.target_range, Some(day1));
+            assert!(v.art_focus_passage.is_none());
+        });
+
+        // Day 2 rollover: JHN 1:3 has no exact art, narrows cleanly without failing.
+        let day2 = bible_store::DailyPassage::new(43, 1, 3, 3);
+        view.update(cx, |reader, cx| reader.open_daily_verse(day2, cx));
+        with_window(window, cx, |window, _| {
+            assert!(window.try_find("show-all-chapter-art").is_some());
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.inspector_open);
+            assert_eq!(v.inspector_tab, InspectorTab::Images);
+            assert_eq!(v.target(), Some(VerseId::new(43, 1, 3)));
+            assert_eq!(v.target_range, Some(day2));
+            assert_eq!(v.art_focus_passage, Some(day2));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn daily_verse_without_personal_data_keeps_inspector_closed(cx: &mut TestAppContext) {
+        let Some((window, view)) = open(cx) else {
+            return;
+        };
+        let builtin =
+            bible_store::DailyPassage::single(crate::library::built_in_verse_of_the_day(0));
+        view.update(cx, |reader, cx| reader.open_daily_verse(builtin, cx));
+        with_window(window, cx, |_, _| {});
+        view.read_with(cx, |v, _| {
+            assert!(!v.inspector_open);
+            assert_eq!(v.chapter(), builtin.chapter_ref());
+            assert_eq!(v.target(), Some(builtin.start_verse()));
+        });
     }
 }

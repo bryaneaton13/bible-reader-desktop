@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use bible_core::{ChapterRef, VerseSet};
 use bible_store::{
-    ArtIndex, ArtStore, ChapterFlags, ChapterVideos, CompanionIndex, DesignMeta, VariantSize,
+    ArtIndex, ArtStore, ChapterFlags, ChapterVideos, CompanionIndex, DailyPassage, DesignMeta,
+    VariantSize,
 };
 use bible_youversion::{ArtCache, ArtCacheKey, ArtSize, CacheStats, CdnError};
 use gpui_kit::{App, AppContext as _, BorrowAppContext as _, Global, Image, ImageFormat, Task};
@@ -102,6 +103,10 @@ impl Companion {
         self.companion.has_videos()
     }
 
+    pub fn index(&self) -> &CompanionIndex {
+        &self.companion
+    }
+
     pub fn has_any(&self) -> bool {
         self.has_art() || self.companion.has_any()
     }
@@ -116,6 +121,14 @@ impl Companion {
 
     pub fn chapter_designs(&self, chapter: ChapterRef) -> &[DesignMeta] {
         self.art_index.chapter_designs(chapter)
+    }
+
+    pub fn exact_passage_designs(&self, passage: DailyPassage) -> Vec<DesignMeta> {
+        self.art_index
+            .exact_passage_designs(passage)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     pub fn verses_with_art(&self, chapter: ChapterRef) -> VerseSet {

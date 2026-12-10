@@ -1,12 +1,20 @@
 //! Menu bar item: verse of the day, continue reading, open, quit.
 
-use gpui_kit::{App, ClipboardItem, Global, MenuItem, NoAction};
+use std::time::Duration;
+
+use bible_store::DailyPassage;
+use chrono::{Local, NaiveDate, Timelike as _};
+use gpui_kit::{App, BorrowAppContext as _, ClipboardItem, Global, MenuItem, NoAction, Task};
 use gpui_tray::{Icon, Tray};
 
-use crate::library::{Settings, current_translation, verse_of_the_day};
+use crate::library::{Settings, current_translation, daily_passage_today};
 use crate::{CopyVerseOfTheDay, OpenReader, OpenVerseOfTheDay, Quit};
 
-struct TrayHandle(Tray);
+struct TrayHandle {
+    tray: Tray,
+    last_date: NaiveDate,
+    _rollover_task: Task<()>,
+}
 
 impl Global for TrayHandle {}
 
@@ -16,22 +24,75 @@ pub fn install(cx: &mut App) -> gpui_tray::Result<()> {
         .tooltip("Bible Reader")
         .menu(build_menu)
         .build(cx)?;
-    cx.set_global(TrayHandle(tray));
+    let today = Local::now().date_naive();
+    let rollover_task = spawn_rollover_watcher(cx);
+    cx.set_global(TrayHandle {
+        tray,
+        last_date: today,
+        _rollover_task: rollover_task,
+    });
     Ok(())
 }
 
-/// Rebuild the menu after the reading position or translation changes.
+/// Rebuild the menu after the reading position, translation, or calendar date changes.
 pub fn refresh(cx: &mut App) {
-    if let Some(tray) = cx.try_global::<TrayHandle>().map(|t| t.0.clone()) {
+    let today = Local::now().date_naive();
+    let tray = if cx.try_global::<TrayHandle>().is_some() {
+        Some(cx.update_global::<TrayHandle, _>(|handle, _| {
+            handle.last_date = today;
+            handle.tray.clone()
+        }))
+    } else {
+        None
+    };
+    if let Some(tray) = tray {
         let _ = tray.refresh_menu(cx);
     }
 }
 
+/// Rebuild the menu bar item if the local calendar date rolled over while running.
+pub fn refresh_if_date_changed(cx: &mut App) -> bool {
+    let today = Local::now().date_naive();
+    let changed = cx
+        .try_global::<TrayHandle>()
+        .is_some_and(|handle| handle.last_date != today);
+    if changed {
+        refresh(cx);
+    }
+    changed
+}
+
+/// Delay until the next date-rollover check: at most 60s so waking from sleep
+/// across midnight refreshes promptly, and right after midnight when awake.
+pub(crate) fn next_rollover_check_delay(hour: u32, min: u32, sec: u32) -> Duration {
+    let elapsed = (hour * 3600 + min * 60 + sec).min(86_399);
+    let until_midnight = (86_400 - elapsed) + 1;
+    Duration::from_secs(u64::from(until_midnight.min(60)))
+}
+
+fn spawn_rollover_watcher(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        loop {
+            let now = Local::now();
+            let delay = next_rollover_check_delay(now.hour(), now.minute(), now.second());
+            cx.background_executor().timer(delay).await;
+            cx.update(|cx| {
+                refresh_if_date_changed(cx);
+            });
+        }
+    })
+}
+
+pub fn format_daily_citation(text: &str, passage: DailyPassage, abbrev: &str) -> String {
+    format!("“{text}” — {passage} ({abbrev})")
+}
+
 pub fn copy_verse_of_the_day(_: &CopyVerseOfTheDay, cx: &mut App) {
-    let verse = verse_of_the_day();
+    refresh_if_date_changed(cx);
+    let passage = daily_passage_today(cx);
     let translation = current_translation(cx);
-    if let Ok(Some(text)) = translation.verse_text(verse) {
-        let citation = format!("“{text}” — {verse} ({})", translation.info.abbrev);
+    if let Some(text) = translation.daily_passage_text(passage) {
+        let citation = format_daily_citation(&text, passage, &translation.info.abbrev);
         cx.write_to_clipboard(ClipboardItem::new_string(citation));
     }
 }
@@ -45,19 +106,7 @@ fn truncate(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-fn build_menu(cx: &mut App) -> Vec<MenuItem> {
-    let verse = verse_of_the_day();
-    let translation = current_translation(cx);
-    let text = translation
-        .verse_text(verse)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let abbrev = translation.info.abbrev.clone();
-    let continue_at = cx.global::<Settings>().chapter_ref();
-
-    let mut items = vec![MenuItem::action("Verse of the Day", NoAction).disabled(true)];
-    // Native menu rows don't wrap, so split the verse over a few short lines.
+fn wrap_menu_lines(text: &str) -> Vec<String> {
     let mut line = String::new();
     let mut lines = Vec::new();
     for word in text.split_whitespace() {
@@ -78,11 +127,23 @@ fn build_menu(cx: &mut App) -> Vec<MenuItem> {
             *last = truncate(&format!("{last} …"), 50);
         }
     }
-    for l in lines {
+    lines
+}
+
+fn build_menu(cx: &mut App) -> Vec<MenuItem> {
+    // Menu bar never fetches verse art; image loading waits until the user opens it.
+    let passage = daily_passage_today(cx);
+    let translation = current_translation(cx);
+    let text = translation.daily_passage_text(passage).unwrap_or_default();
+    let abbrev = translation.info.abbrev.clone();
+    let continue_at = cx.global::<Settings>().chapter_ref();
+
+    let mut items = vec![MenuItem::action("Verse of the Day", NoAction).disabled(true)];
+    for l in wrap_menu_lines(&text) {
         items.push(MenuItem::action(format!("  {l}"), OpenVerseOfTheDay));
     }
     items.extend([
-        MenuItem::action(format!("  — {verse} ({abbrev})"), OpenVerseOfTheDay),
+        MenuItem::action(format!("  — {passage} ({abbrev})"), OpenVerseOfTheDay),
         MenuItem::action("Copy Verse of the Day", CopyVerseOfTheDay),
         MenuItem::separator(),
         MenuItem::action(format!("Continue Reading: {continue_at}"), OpenReader),
@@ -134,4 +195,54 @@ fn book_icon() -> gpui_tray::Result<Icon> {
         }
     }
     Icon::from_rgba(rgba, SIZE, SIZE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollover_check_delay_is_short_near_midnight_and_capped_at_one_minute() {
+        assert_eq!(next_rollover_check_delay(12, 0, 0), Duration::from_secs(60));
+        assert_eq!(
+            next_rollover_check_delay(23, 59, 0),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            next_rollover_check_delay(23, 59, 50),
+            Duration::from_secs(11)
+        );
+        assert_eq!(
+            next_rollover_check_delay(23, 59, 59),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
+    fn daily_citation_formats_single_and_range_passages() {
+        assert_eq!(
+            format_daily_citation(
+                "For God so loved the world.",
+                DailyPassage::new(43, 3, 16, 16),
+                "BSB"
+            ),
+            "“For God so loved the world.” — John 3:16 (BSB)"
+        );
+        assert_eq!(
+            format_daily_citation(
+                "Forget the former things. See, I am doing a new thing.",
+                DailyPassage::new(23, 43, 18, 19),
+                "BSB"
+            ),
+            "“Forget the former things. See, I am doing a new thing.” — Isaiah 43:18–19 (BSB)"
+        );
+    }
+
+    #[test]
+    fn wraps_long_passage_ranges_to_at_most_four_menu_lines() {
+        let long = "word ".repeat(80);
+        let lines = wrap_menu_lines(&long);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[3].ends_with('…'));
+    }
 }

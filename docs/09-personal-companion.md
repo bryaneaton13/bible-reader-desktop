@@ -1,8 +1,14 @@
-# 09: Personal Reading Companion & Chapter Field Guide
+# 09: Personal Reading Companion & Daily Verse with Art
 
-Personal-use companion features (`Notes | Images | Watch` inspector tabs, sidebar chapter dots, chapter header counts, and quiet Verse-of-the-Day / trending flags) are **strictly runtime-loaded from local files outside the repository**.
+Personal-use companion features (`Notes | Images | Watch` inspector tabs, sidebar chapter dots, chapter header counts, quiet Verse-of-the-Day / trending flags, and the personal Verse-of-the-Day calendar with exact-passage art) are **strictly runtime-loaded from local files outside the repository**.
 
-With no personal files present, Bible Reader behaves identically to a clean public build and makes zero additional network calls.
+With no personal files present, Bible Reader behaves identically to a clean public build (the menu bar uses its built-in verse rotation, opens the passage without forcing the inspector open, and makes zero additional network calls).
+
+## Daily verse with art (how it works)
+
+- **Menu bar:** when `votd.json` (or `votd-YYYY.json`) is present in the personal data folder, the menu bar Verse of the Day reads today's passage (local calendar day-of-year, supporting single verses and verse ranges) from the calendar and renders the verse text from the app's own translations. Without a personal calendar (or on any missing day), it falls back to the built-in rotation unchanged.
+- **Opening the daily verse:** clicking the Verse of the Day in the menu bar (or **Go ▸ Verse of the Day**) opens the passage with the entire verse range highlighted and, when `art.db` is present, opens the `Images` inspector beside it narrowed to library art for that exact passage (with an `All N` toggle to expand to the rest of the chapter). Days with no exact-passage art show a calm empty state.
+- **Lazy art & date rollover:** no image request is made until the user opens the Verse of the Day (or the Images tab), and cached thumbnails are reused from `~/Library/Caches/BibleReader/art/`. While the app stays running in the menu bar across midnight or sleep/wake, a lightweight local-date check refreshes the menu bar entry automatically on date rollover.
 
 ## Where the app looks for personal files
 
@@ -59,7 +65,7 @@ rsync -avz mini1:~/Documents/Dev/bible-reader-desktop/data/build/personal/ \
 ```sh
 cd ~/Documents/Dev/bible-reader-desktop
 git fetch origin
-git checkout feature/reading-companion
+git checkout feature/daily-verse
 
 # Standard build (reads ~/Library/Application Support/BibleReader/personal/ at runtime,
 # keeps the .app bundle clean of any personal files):

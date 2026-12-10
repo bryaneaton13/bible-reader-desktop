@@ -6,10 +6,112 @@
 //! standard public build.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
-use bible_core::{BOOKS, ChapterRef};
+use bible_core::{BOOKS, ChapterRef, VerseId};
 use serde::Deserialize;
+
+/// One Verse-of-the-Day passage (a single verse or a same-chapter verse range).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DailyPassage {
+    pub book: u8,
+    pub chapter: u16,
+    pub v_start: u16,
+    pub v_end: u16,
+}
+
+impl DailyPassage {
+    pub fn new(book: u8, chapter: u16, v_start: u16, v_end: u16) -> Self {
+        Self {
+            book,
+            chapter,
+            v_start,
+            v_end: v_end.max(v_start),
+        }
+    }
+
+    pub fn single(verse: VerseId) -> Self {
+        Self::new(verse.book(), verse.chapter(), verse.verse(), verse.verse())
+    }
+
+    pub fn chapter_ref(self) -> ChapterRef {
+        ChapterRef::new(self.book, self.chapter)
+    }
+
+    pub fn start_verse(self) -> VerseId {
+        VerseId::new(self.book, self.chapter, self.v_start)
+    }
+
+    pub fn end_verse(self) -> VerseId {
+        VerseId::new(self.book, self.chapter, self.v_end)
+    }
+
+    pub fn is_range(self) -> bool {
+        self.v_end > self.v_start
+    }
+
+    pub fn verses(self) -> impl Iterator<Item = VerseId> {
+        let book = self.book;
+        let chapter = self.chapter;
+        (self.v_start..=self.v_end).map(move |v| VerseId::new(book, chapter, v))
+    }
+
+    /// Human-readable reference: `"John 3:16"` or `"Isaiah 43:18–19"`.
+    pub fn label(self) -> String {
+        if self.v_end > self.v_start {
+            format!("{}–{}", self.start_verse(), self.v_end)
+        } else {
+            self.start_verse().to_string()
+        }
+    }
+
+    /// Parse a single-chapter USFM passage id (`"JHN.3.16"`, `"ISA.43.18-19"`,
+    /// or `"ISA.43.18-ISA.43.19"`). Cross-chapter ranges and chapter-only ids return `None`.
+    pub fn parse_usfm(pid: &str) -> Option<Self> {
+        let trimmed = pid.trim().to_uppercase();
+        let (left, right_opt) = match trimmed.split_once('-') {
+            Some((a, b)) => (a, Some(b)),
+            None => (trimmed.as_str(), None),
+        };
+        let mut parts = left.split('.');
+        let code = parts.next()?;
+        let book = bible_core::book_by_code(code)?;
+        let ch: u16 = parts.next()?.parse().ok()?;
+        let v_start: u16 = parts.next()?.parse().ok()?;
+        if parts.next().is_some() || ch == 0 || ch > book.chapters || v_start == 0 {
+            return None;
+        }
+        let v_end = match right_opt {
+            None => v_start,
+            Some(right) => {
+                if let Ok(v) = right.parse::<u16>() {
+                    v
+                } else {
+                    let mut rparts = right.split('.');
+                    let rcode = rparts.next()?;
+                    let rbook = bible_core::book_by_code(rcode)?;
+                    let rch: u16 = rparts.next()?.parse().ok()?;
+                    let rv: u16 = rparts.next()?.parse().ok()?;
+                    if rparts.next().is_some() || rbook.num != book.num || rch != ch {
+                        return None;
+                    }
+                    rv
+                }
+            }
+        };
+        if v_end < v_start {
+            return None;
+        }
+        Some(Self::new(book.num, ch, v_start, v_end))
+    }
+}
+
+impl fmt::Display for DailyPassage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoEntry {
@@ -93,6 +195,7 @@ pub struct CompanionIndex {
     chapter_also: HashMap<ChapterRef, Vec<u64>>,
     book_overviews: HashMap<u8, Vec<u64>>,
     votd: HashMap<ChapterRef, Vec<VotdFlag>>,
+    votd_by_day: HashMap<u16, DailyPassage>,
     trending: HashMap<ChapterRef, Vec<String>>,
 }
 
@@ -123,6 +226,23 @@ impl CompanionIndex {
 
     pub fn has_videos(&self) -> bool {
         self.has_videos
+    }
+
+    pub fn has_votd(&self) -> bool {
+        !self.votd_by_day.is_empty()
+    }
+
+    /// Look up the Verse of the Day for 1-based `day_of_year` (`1..=366`).
+    /// On leap day 366, falls back to day 365 if the calendar has only 365 days.
+    pub fn votd_for_day(&self, day_of_year: u16) -> Option<DailyPassage> {
+        if day_of_year == 0 || day_of_year > 366 {
+            return None;
+        }
+        self.votd_by_day.get(&day_of_year).copied().or_else(|| {
+            (day_of_year == 366)
+                .then(|| self.votd_by_day.get(&365).copied())
+                .flatten()
+        })
     }
 
     pub fn has_any(&self) -> bool {
@@ -277,6 +397,9 @@ impl CompanionIndex {
                     passage_id: row.passage_id.trim().to_uppercase(),
                     has_art: row.has_art.unwrap_or(false),
                 });
+            }
+            if let Some(daily) = DailyPassage::parse_usfm(&row.passage_id) {
+                self.votd_by_day.insert(row.day, daily);
             }
         }
         for list in self.votd.values_mut() {
@@ -629,5 +752,60 @@ mod tests {
 
         let psa91_flags = idx.flags_for(ChapterRef::new(19, 91));
         assert!(psa91_flags.is_trending());
+    }
+
+    #[test]
+    fn parses_daily_passage_single_and_range_and_looks_up_by_day() {
+        assert_eq!(
+            DailyPassage::parse_usfm("JHN.3.16"),
+            Some(DailyPassage::new(43, 3, 16, 16))
+        );
+        assert_eq!(
+            DailyPassage::parse_usfm("isa.43.18-19"),
+            Some(DailyPassage::new(23, 43, 18, 19))
+        );
+        assert_eq!(
+            DailyPassage::parse_usfm("2CO.4.16-2CO.4.18"),
+            Some(DailyPassage::new(47, 4, 16, 18))
+        );
+        assert_eq!(DailyPassage::parse_usfm("ISA.43"), None);
+        assert_eq!(DailyPassage::parse_usfm("ROM.8.38-ROM.9.1"), None);
+        assert_eq!(DailyPassage::parse_usfm("ISA.43.19-18"), None);
+        assert_eq!(DailyPassage::parse_usfm("ZZZ.1.1"), None);
+
+        let range = DailyPassage::parse_usfm("ISA.43.18-19").unwrap();
+        assert!(range.is_range());
+        assert_eq!(range.label(), "Isaiah 43:18–19");
+        assert_eq!(
+            range.verses().collect::<Vec<_>>(),
+            vec![VerseId::new(23, 43, 18), VerseId::new(23, 43, 19)]
+        );
+        assert_eq!(
+            DailyPassage::parse_usfm("JHN.3.16").unwrap().label(),
+            "John 3:16"
+        );
+
+        let votd_json = r#"{
+          "year": 2026,
+          "days": [
+            {"day": 1, "passage_id": "ISA.43.18-19", "has_art": true},
+            {"day": 2, "passage_id": "2CO.4.16", "has_art": false},
+            {"day": 365, "passage_id": "JHN.3.16", "has_art": true}
+          ]
+        }"#;
+        let mut idx = CompanionIndex::default();
+        assert!(!idx.has_votd());
+        idx.load_votd_json(votd_json).unwrap();
+        assert!(idx.has_votd());
+        assert_eq!(idx.votd_for_day(1), Some(DailyPassage::new(23, 43, 18, 19)));
+        assert_eq!(idx.votd_for_day(2), Some(DailyPassage::new(47, 4, 16, 16)));
+        assert_eq!(idx.votd_for_day(3), None);
+        // Leap day 366 falls back to 365 when 366 is absent.
+        assert_eq!(
+            idx.votd_for_day(366),
+            Some(DailyPassage::new(43, 3, 16, 16))
+        );
+        assert_eq!(idx.votd_for_day(0), None);
+        assert_eq!(idx.votd_for_day(367), None);
     }
 }

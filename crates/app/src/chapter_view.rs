@@ -27,6 +27,8 @@ pub struct Options {
     pub italic_added: bool,
     /// Verse to highlight after jumping to a reference.
     pub target: Option<VerseId>,
+    /// Optional inclusive end verse (same chapter as `target`) for range highlights.
+    pub target_end: Option<u16>,
     /// Saved verses of this chapter, shown highlighted.
     pub saved: VerseSet,
     /// Verses the user has selected.
@@ -194,9 +196,15 @@ pub fn render_block(
         if start >= end {
             continue;
         }
-        let target = options
-            .target
-            .is_some_and(|t| (first..=last).any(|v| chapter_verse(v) == t));
+        let target = options.target.is_some_and(|t| {
+            let end_v = options.target_end.unwrap_or(t.verse()).max(t.verse());
+            (first..=last).any(|v| {
+                let id = chapter_verse(v);
+                id.chapter_ref() == t.chapter_ref()
+                    && id.verse() >= t.verse()
+                    && id.verse() <= end_v
+            })
+        });
         spans.push((
             start..end,
             [
@@ -362,6 +370,7 @@ mod tests {
             show_verse_numbers: true,
             italic_added: false,
             target: Some(VerseId::new(43, 3, 17)),
+            target_end: None,
             saved: VerseSet::default(),
             selected: VerseSet::default(),
             art_verses: VerseSet::default(),
@@ -401,6 +410,7 @@ mod tests {
             show_verse_numbers: true,
             italic_added: false,
             target: Some(VerseId::new(19, 23, 2)),
+            target_end: None,
             saved: VerseSet::default(),
             selected: VerseSet::default(),
             art_verses: VerseSet::default(),
@@ -433,6 +443,7 @@ mod tests {
             show_verse_numbers: false,
             italic_added: false,
             target: None,
+            target_end: None,
             saved: VerseSet::default(),
             selected: VerseSet::default(),
             art_verses: VerseSet::default(),
@@ -459,6 +470,7 @@ mod tests {
             show_verse_numbers: true,
             italic_added: false,
             target: None,
+            target_end: None,
             saved: VerseSet::default(),
             selected: VerseSet::default(),
             art_verses: VerseSet::new([14]),
@@ -494,6 +506,7 @@ mod tests {
             show_verse_numbers: true,
             italic_added: false,
             target: None,
+            target_end: None,
             saved: VerseSet::new([1, 2]),
             selected: VerseSet::new([2]),
             art_verses: VerseSet::default(),
@@ -532,5 +545,48 @@ mod tests {
         assert!(!has_bg(gap));
         assert_eq!(r.verse_at(r.text.find("Two").unwrap()), Some((2, 2)));
         assert_eq!(r.verse_at(0), Some((1, 1)));
+    }
+
+    #[test]
+    fn target_verse_range_highlights_every_verse_in_range() {
+        let mut block = Block::new(BlockKind::Paragraph);
+        for (n, text) in [
+            (18, "Former things."),
+            (19, "New thing."),
+            (20, "Wild beasts."),
+        ] {
+            block.spans.push(Span::Verse { num: n, end: None });
+            block.push_text(text, TextStyle::default());
+        }
+        let mut palette = palette();
+        palette.target_background = gpui_kit::green();
+        let options = Options {
+            red_letter: false,
+            show_verse_numbers: true,
+            italic_added: false,
+            target: Some(VerseId::new(23, 43, 18)),
+            target_end: Some(19),
+            saved: VerseSet::default(),
+            selected: VerseSet::default(),
+            art_verses: VerseSet::default(),
+        };
+        let r = render_block(
+            &block,
+            None,
+            |v| VerseId::new(23, 43, v),
+            &|_| 0,
+            &palette,
+            &options,
+        );
+        let bg_at = |needle: &str| {
+            let at = r.text.find(needle).unwrap();
+            r.highlights
+                .iter()
+                .find(|(range, h)| range.contains(&at) && h.background_color.is_some())
+                .and_then(|(_, h)| h.background_color)
+        };
+        assert_eq!(bg_at("Former"), Some(gpui_kit::green()));
+        assert_eq!(bg_at("New"), Some(gpui_kit::green()));
+        assert_eq!(bg_at("Wild"), None);
     }
 }

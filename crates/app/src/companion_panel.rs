@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use bible_store::{DesignMeta, VariantSize, VideoEntry};
+use bible_store::{DailyPassage, DesignMeta, VariantSize, VideoEntry};
 
 use crate::companion::{Companion, ThumbState, color_from_rgb, request_thumbs};
 use crate::library::{ImageLoadMode, InspectorTab};
@@ -24,6 +24,7 @@ impl ReaderView {
     ) {
         self.inspector_open = true;
         self.inspector_tab = tab;
+        self.art_focus_passage = None;
         if let Some(v) = focus_verse {
             self.art_focus_verse = Some(v);
         }
@@ -39,6 +40,22 @@ impl ReaderView {
         cx.notify();
     }
 
+    /// Open the Images inspector narrowed to library art for `passage` (exact match).
+    /// Makes zero image requests when `passage` has no exact art or image loading is Never.
+    pub(super) fn open_inspector_tab_for_passage(
+        &mut self,
+        passage: DailyPassage,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspector_open = true;
+        self.inspector_tab = InspectorTab::Images;
+        self.art_focus_passage = Some(passage);
+        self.art_focus_verse = Some(passage.v_start);
+        cx.update_global::<Companion, _>(|c, _| c.cancel_fetches());
+        self.ensure_chapter_thumbs_requested(cx);
+        cx.notify();
+    }
+
     /// Close the inspector and cancel any in-flight thumbnail downloads.
     pub(super) fn close_inspector(&mut self, cx: &mut Context<Self>) {
         self.inspector_open = false;
@@ -50,11 +67,24 @@ impl ReaderView {
     /// tab is currently open, queue thumbnails for the new chapter.
     pub(super) fn sync_companion_for_chapter(&mut self, cx: &mut Context<Self>) {
         let chapter = self.chapter();
+        let target = self.target();
         cx.update_global::<Companion, _>(|c, _| {
             c.cancel_fetches();
             c.reset_chapter_failures(chapter);
         });
-        self.art_focus_verse = None;
+        if self
+            .art_focus_passage
+            .is_some_and(|p| p.chapter_ref() != chapter || target != Some(p.start_verse()))
+        {
+            self.art_focus_passage = None;
+        }
+        if self
+            .target_range
+            .is_some_and(|p| p.chapter_ref() != chapter || target != Some(p.start_verse()))
+        {
+            self.target_range = None;
+        }
+        self.art_focus_verse = self.art_focus_passage.map(|p| p.v_start);
         if self.inspector_open && self.inspector_tab == InspectorTab::Images {
             self.ensure_chapter_thumbs_requested(cx);
         }
@@ -66,9 +96,14 @@ impl ReaderView {
             return;
         }
         let chapter = self.chapter();
-        let variants: Vec<(i64, VariantSize)> = cx
-            .global::<Companion>()
-            .chapter_designs(chapter)
+        let companion = cx.global::<Companion>();
+        let designs: Vec<DesignMeta> = match self.art_focus_passage {
+            Some(passage) if passage.chapter_ref() == chapter => {
+                companion.exact_passage_designs(passage)
+            }
+            _ => companion.chapter_designs(chapter).to_vec(),
+        };
+        let variants: Vec<(i64, VariantSize)> = designs
             .iter()
             .filter_map(|d| {
                 let sz = self
@@ -308,7 +343,14 @@ impl ReaderView {
         let chapter = self.chapter();
         let load_mode = cx.global::<Settings>().verse_art.load_images;
         let companion = cx.global::<Companion>();
-        let designs: Vec<DesignMeta> = companion.chapter_designs(chapter).to_vec();
+        let daily_focus = self
+            .art_focus_passage
+            .filter(|p| p.chapter_ref() == chapter);
+        let chapter_total = companion.chapter_art_count(chapter);
+        let designs: Vec<DesignMeta> = match daily_focus {
+            Some(passage) => companion.exact_passage_designs(passage),
+            None => companion.chapter_designs(chapter).to_vec(),
+        };
 
         let mut list = div()
             .id("inspector-images")
@@ -319,12 +361,61 @@ impl ReaderView {
             .size_full()
             .p_3();
 
+        if let Some(passage) = daily_focus {
+            let mut banner = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .pb_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child("VERSE OF THE DAY"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(passage.label()),
+                        ),
+                );
+            if chapter_total > designs.len() {
+                banner = banner.child(
+                    Button::new("show-all-chapter-art")
+                        .label(format!("All {chapter_total}"))
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.art_focus_passage = None;
+                            this.ensure_chapter_thumbs_requested(cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            list = list.child(banner);
+        }
+
         if designs.is_empty() {
+            let empty_msg = match daily_focus {
+                Some(passage) => format!("No library art for {passage}."),
+                None => "No verse art for this chapter.".into(),
+            };
             return list.child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No verse art for this chapter."),
+                    .child(empty_msg),
             );
         }
 

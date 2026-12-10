@@ -19,7 +19,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 pub use art::{
     ArtIndex, ArtMeta, ArtStore, ArtWriter, DesignMeta, NewDesign, NewVariant, VariantSize,
 };
-pub use companion::{ChapterFlags, ChapterVideos, CompanionIndex, VideoEntry, VotdFlag};
+pub use companion::{
+    ChapterFlags, ChapterVideos, CompanionIndex, DailyPassage, VideoEntry, VotdFlag,
+};
 pub use search::{MatchMode, ParsedQuery, Results, SearchRequest, search};
 pub use study::{BOOST_STRENGTH, Passage, Study, StudyWriter, Topic, TopicMatch};
 pub use user::{NewSaved, SavedVerse, UserStore};
@@ -304,6 +306,24 @@ impl Translation {
         Some(text)
     }
 
+    /// Text of a daily verse or same-chapter verse range, joined by spaces.
+    pub fn daily_passage_text(&self, passage: DailyPassage) -> Option<String> {
+        let mut parts = Vec::new();
+        for id in passage.verses() {
+            if let Ok(Some(text)) = self.verse_text(id) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                }
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" "))
+        }
+    }
+
     pub fn verse_count(&self) -> Result<u32> {
         Ok(self
             .conn
@@ -383,6 +403,46 @@ mod tests {
 
         let notes = t.notes_for_chapter(ChapterRef::new(43, 3)).unwrap();
         assert_eq!(notes.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn daily_passage_text_joins_verse_ranges() {
+        let dir =
+            std::env::temp_dir().join(format!("bible-store-daily-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.sqlite");
+        let info = TranslationInfo {
+            abbrev: "TST".into(),
+            name: "Test".into(),
+            copyright: "Public domain".into(),
+        };
+        let w = TranslationWriter::create(&path, &info).unwrap();
+        w.add_verse(VerseId::new(23, 43, 18), None, "Forget the former things.")
+            .unwrap();
+        w.add_verse(
+            VerseId::new(23, 43, 19),
+            None,
+            "See, I am doing a new thing.",
+        )
+        .unwrap();
+        w.finish().unwrap();
+
+        let t = Translation::open(&path).unwrap();
+        assert_eq!(
+            t.daily_passage_text(DailyPassage::new(23, 43, 18, 18))
+                .as_deref(),
+            Some("Forget the former things.")
+        );
+        assert_eq!(
+            t.daily_passage_text(DailyPassage::new(23, 43, 18, 19))
+                .as_deref(),
+            Some("Forget the former things. See, I am doing a new thing.")
+        );
+        assert_eq!(
+            t.daily_passage_text(DailyPassage::new(23, 43, 20, 20)),
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
