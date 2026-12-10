@@ -108,6 +108,72 @@ pub struct Settings {
     pub active_tab: usize,
     /// Optional YouVersion Platform Bibles (see `remote.rs`).
     pub youversion: YouVersionSettings,
+    /// Optional personal reading companion / verse-art settings.
+    pub verse_art: VerseArtSettings,
+}
+
+/// Which tab is active in the right-hand inspector.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InspectorTab {
+    #[default]
+    Notes,
+    Images,
+    Watch,
+}
+
+/// When CDN verse-art images may be fetched over the network.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageLoadMode {
+    /// Fetch thumbnails only while the Images tab is open (default).
+    #[default]
+    OnOpen,
+    /// Never fetch over the network; show offline marks and placeholders only.
+    Never,
+}
+
+impl ImageLoadMode {
+    pub const ALL: [Self; 2] = [Self::OnOpen, Self::Never];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::OnOpen => "on_open",
+            Self::Never => "never",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OnOpen => "When I open the panel",
+            Self::Never => "Never (offline only)",
+        }
+    }
+}
+
+/// Settings for the optional personal verse-art & companion features.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VerseArtSettings {
+    pub show_marks: bool,
+    pub load_images: ImageLoadMode,
+    pub cache_mb: u32,
+    pub last_inspector_tab: InspectorTab,
+}
+
+impl Default for VerseArtSettings {
+    fn default() -> Self {
+        Self {
+            show_marks: true,
+            load_images: ImageLoadMode::OnOpen,
+            cache_mb: bible_youversion::DEFAULT_CACHE_MB,
+            last_inspector_tab: InspectorTab::Notes,
+        }
+    }
 }
 
 /// A YouVersion Bible the user added. Only the label data lives here; the
@@ -430,6 +496,7 @@ impl Default for Settings {
             tabs: Vec::new(),
             active_tab: 0,
             youversion: YouVersionSettings::default(),
+            verse_art: VerseArtSettings::default(),
         }
     }
 }
@@ -441,6 +508,49 @@ impl Global for Settings {}
 pub fn support_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/Application Support/BibleReader"))
+}
+
+/// `~/Library/Caches/BibleReader/art` for cached verse-art JPEGs.
+pub fn art_cache_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Caches/BibleReader/art"))
+}
+
+/// Optional local directory holding personal companion data (`art.db`,
+/// `videos.json`, `votd.json`, `trending.json`). Never committed to the repo
+/// and never bundled in public builds unless explicitly opted in.
+///
+/// Search order:
+/// 1. `$BIBLE_READER_PERSONAL_DATA`
+/// 2. `~/Library/Application Support/BibleReader/personal`
+/// 3. `<bundle>/Contents/Resources/personal` (opt-in personal bundle only)
+/// 4. `data/build/personal` (dev build fallback, gitignored)
+pub fn personal_data_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("BIBLE_READER_PERSONAL_DATA") {
+        let p = PathBuf::from(dir);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Some(dir) = support_dir().map(|d| d.join("personal"))
+        && dir.is_dir()
+    {
+        return Some(dir);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(res) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("Resources/personal"))
+        && res.is_dir()
+    {
+        return Some(res);
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/build/personal");
+    if dev.is_dir() {
+        return Some(dev);
+    }
+    None
 }
 
 impl Settings {

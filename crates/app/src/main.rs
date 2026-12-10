@@ -1,6 +1,7 @@
 mod app_icon;
 mod appearance;
 mod chapter_view;
+mod companion;
 mod fonts;
 mod keymap;
 mod library;
@@ -132,7 +133,10 @@ fn main() {
         gpui_kit::init(cx);
         fonts::register(cx);
         cx.set_global(library);
-        cx.set_global(Settings::load());
+        let settings = Settings::load();
+        let art_cache_mb = settings.verse_art.cache_mb;
+        cx.set_global(settings);
+        cx.set_global(companion::Companion::load(art_cache_mb));
         cx.set_global(saved::Saved::load());
         remote::init(cx);
         cx.spawn(async move |cx| {

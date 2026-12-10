@@ -31,7 +31,12 @@ pub struct Options {
     pub saved: VerseSet,
     /// Verses the user has selected.
     pub selected: VerseSet,
+    /// Verses that have verse art (quiet clickable glyph after the verse number).
+    pub art_verses: VerseSet,
 }
+
+/// Quiet glyph shown after verse numbers that have art; stripped on copy.
+pub const ART_MARKER: char = '\u{25AA}';
 
 /// One block flattened to a string plus styling and clickable note ranges.
 pub struct RenderedBlock {
@@ -43,10 +48,17 @@ pub struct RenderedBlock {
     pub verses: Vec<u16>,
     /// Byte ranges of verse number labels.
     pub verse_numbers: Vec<Range<usize>>,
+    /// Byte ranges of verse-art glyphs, with the verse number they belong to.
+    pub art_markers: Vec<(Range<usize>, u16)>,
     /// Where each verse's text starts: (byte offset, first verse, last
     /// verse). A block that continues a verse starts with it at offset 0;
     /// merged verses ("17-18") cover more than one number.
     pub segments: Vec<(usize, u16, u16)>,
+}
+
+/// Strip quiet verse-art markers from text before putting it on the clipboard.
+pub fn strip_art_markers(text: &str) -> String {
+    text.chars().filter(|&c| c != ART_MARKER).collect()
 }
 
 impl RenderedBlock {
@@ -85,6 +97,7 @@ pub fn render_block(
         notes: Vec::new(),
         verses: Vec::new(),
         verse_numbers: Vec::new(),
+        art_markers: Vec::new(),
         segments: Vec::new(),
     };
     if let Some(v) = verse_in_progress {
@@ -95,12 +108,13 @@ pub fn render_block(
         match span {
             Span::Verse { num, end } => {
                 out.verses.push(*num);
+                let last_v = end.unwrap_or(*num);
+                let has_art = (*num..=last_v).any(|v| options.art_verses.contains(v));
                 if options.show_verse_numbers {
                     if !out.text.is_empty() && !out.text.ends_with(' ') {
                         out.text.push(' ');
                     }
-                    out.segments
-                        .push((out.text.len(), *num, end.unwrap_or(*num)));
+                    out.segments.push((out.text.len(), *num, last_v));
                     let label = match end {
                         Some(e) => format!("{num}-{e}"),
                         None => num.to_string(),
@@ -115,10 +129,22 @@ pub fn render_block(
                         },
                     ));
                     out.verse_numbers.push(start..out.text.len());
+                    if has_art {
+                        let m_start = out.text.len();
+                        out.text.push(ART_MARKER);
+                        let m_range = m_start..out.text.len();
+                        out.highlights.push((
+                            m_range.clone(),
+                            HighlightStyle {
+                                color: Some(palette.verse_number),
+                                ..Default::default()
+                            },
+                        ));
+                        out.art_markers.push((m_range, *num));
+                    }
                     out.text.push('\u{202F}');
                 } else {
-                    out.segments
-                        .push((out.text.len(), *num, end.unwrap_or(*num)));
+                    out.segments.push((out.text.len(), *num, last_v));
                 }
             }
             Span::Text { text, style } => {
@@ -338,6 +364,7 @@ mod tests {
             target: Some(VerseId::new(43, 3, 17)),
             saved: VerseSet::default(),
             selected: VerseSet::default(),
+            art_verses: VerseSet::default(),
         };
         let r = render_block(
             &block,
@@ -376,6 +403,7 @@ mod tests {
             target: Some(VerseId::new(19, 23, 2)),
             saved: VerseSet::default(),
             selected: VerseSet::default(),
+            art_verses: VerseSet::default(),
         };
         let highlighted = |in_progress| {
             render_block(
@@ -407,6 +435,7 @@ mod tests {
             target: None,
             saved: VerseSet::default(),
             selected: VerseSet::default(),
+            art_verses: VerseSet::default(),
         };
         let r = render_block(
             &block,
@@ -418,6 +447,36 @@ mod tests {
         );
         assert_eq!(r.text, "In the beginning");
         assert!(r.highlights.is_empty());
+    }
+
+    #[test]
+    fn art_marker_renders_and_drops_on_copy() {
+        let mut block = Block::new(BlockKind::Paragraph);
+        block.spans.push(Span::Verse { num: 14, end: None });
+        block.push_text("Turn from evil and do good.", TextStyle::default());
+        let options = Options {
+            red_letter: false,
+            show_verse_numbers: true,
+            italic_added: false,
+            target: None,
+            saved: VerseSet::default(),
+            selected: VerseSet::default(),
+            art_verses: VerseSet::new([14]),
+        };
+        let r = render_block(
+            &block,
+            None,
+            |v| VerseId::new(19, 34, v),
+            &|_| 0,
+            &palette(),
+            &options,
+        );
+        assert_eq!(r.art_markers.len(), 1);
+        assert_eq!(r.art_markers[0].1, 14);
+        assert!(r.text.contains(ART_MARKER));
+        let copied = strip_art_markers(&r.text);
+        assert_eq!(copied, "14\u{202F}Turn from evil and do good.");
+        assert!(!copied.contains(ART_MARKER));
     }
 
     #[test]
@@ -437,6 +496,7 @@ mod tests {
             target: None,
             saved: VerseSet::new([1, 2]),
             selected: VerseSet::new([2]),
+            art_verses: VerseSet::default(),
         };
         let r = render_block(
             &block,

@@ -1,0 +1,23 @@
+name: macOS Workspace Tests
+
+on:
+  push:
+    branches: [feature/reading-companion]
+
+jobs:
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Import public-domain Bible databases
+        run: cargo run --release -p bible-import
+      - name: Run workspace tests
+        run: |
+          SCRATCH_HOME="$(mktemp -d)"
+          HOME="$SCRATCH_HOME" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" cargo test --workspace
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets

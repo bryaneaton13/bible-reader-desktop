@@ -599,6 +599,8 @@ dependencies = [
  "anyhow",
  "bible-core",
  "bible-store",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -608,6 +610,7 @@ dependencies = [
  "anyhow",
  "bible-core",
  "rusqlite",
+ "serde",
  "serde_json",
 ]
 

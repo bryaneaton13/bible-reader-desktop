@@ -2,6 +2,8 @@
 //!
 //! One read-only database file per translation, produced by `bible-import`.
 
+pub mod art;
+pub mod companion;
 pub mod fuzzy;
 pub mod search;
 pub mod study;
@@ -14,6 +16,10 @@ use anyhow::{Context as _, Result};
 use bible_core::{Block, ChapterRef, Note, NoteKind, VerseId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+pub use art::{
+    ArtIndex, ArtMeta, ArtStore, ArtWriter, DesignMeta, NewDesign, NewVariant, VariantSize,
+};
+pub use companion::{ChapterFlags, ChapterVideos, CompanionIndex, VideoEntry, VotdFlag};
 pub use search::{MatchMode, ParsedQuery, Results, SearchRequest, search};
 pub use study::{BOOST_STRENGTH, Passage, Study, StudyWriter, Topic, TopicMatch};
 pub use user::{NewSaved, SavedVerse, UserStore};

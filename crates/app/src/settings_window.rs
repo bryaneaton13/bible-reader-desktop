@@ -13,8 +13,10 @@ use gpui_kit::component::setting::{
 use gpui_kit::*;
 
 use crate::app_icon::app_icon;
+use crate::companion::Companion;
 use crate::library::{
-    Appearance, FONT_SIZE_RANGE, FontPairing, LINE_HEIGHT_RANGE, READING_WIDTH_RANGE, Settings,
+    Appearance, FONT_SIZE_RANGE, FontPairing, ImageLoadMode, LINE_HEIGHT_RANGE,
+    READING_WIDTH_RANGE, Settings,
 };
 
 const SIDEBAR_WIDTH: f32 = 180.;
@@ -261,7 +263,7 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
             ]),
         );
 
-    let appearance = SettingPage::new("Appearance")
+    let mut appearance = SettingPage::new("Appearance")
         .description("Theme and what the text shows.")
         .group(
             SettingGroup::new().title("Theme").item(SettingItem::new(
@@ -308,6 +310,81 @@ fn pages(cx: &App, open_sources: bool) -> Vec<SettingPage> {
                 .description("Book and chapter list. Also ⌘B."),
             ]),
         );
+
+    if cx.try_global::<Companion>().is_some_and(Companion::has_art) {
+        let load_modes: Vec<(SharedString, SharedString)> = ImageLoadMode::ALL
+            .iter()
+            .map(|m| (SharedString::from(m.key()), SharedString::from(m.label())))
+            .collect();
+        let stats = cx.global::<Companion>().cache_stats();
+        let cache_desc = format!(
+            "{} cached files ({:.1} MB).",
+            stats.files,
+            stats.bytes as f64 / 1_048_576.0
+        );
+        appearance = appearance.group(
+            SettingGroup::new().title("Verse art").items([
+                SettingItem::new(
+                    "Show verse art marks",
+                    switch(
+                        |s| s.verse_art.show_marks,
+                        |s, v| s.verse_art.show_marks = v,
+                        defaults.verse_art.show_marks,
+                    ),
+                )
+                .description("Sidebar chapter dots, header count pill, and verse glyphs."),
+                SettingItem::new(
+                    "Load images",
+                    SettingField::dropdown(
+                        load_modes,
+                        |cx: &App| cx.global::<Settings>().verse_art.load_images.key().into(),
+                        |value: SharedString, cx: &mut App| {
+                            if let Some(mode) = ImageLoadMode::from_key(&value) {
+                                update(cx, |s| s.verse_art.load_images = mode);
+                            }
+                        },
+                    )
+                    .default_value(SharedString::from(defaults.verse_art.load_images.key())),
+                )
+                .description(
+                    "Fetch thumbnails only when the Images panel is open, or stay fully offline.",
+                ),
+                SettingItem::new(
+                    "Cache size (MB)",
+                    SettingField::number_input(
+                        NumberFieldOptions {
+                            min: 25.,
+                            max: 2000.,
+                            step: 25.,
+                        },
+                        |cx: &App| cx.global::<Settings>().verse_art.cache_mb as f64,
+                        |value: f64, cx: &mut App| {
+                            let mb = (value.round() as u32).clamp(25, 2000);
+                            update(cx, |s| s.verse_art.cache_mb = mb);
+                            cx.update_global::<Companion, _>(|c, _| c.set_cache_mb(mb));
+                        },
+                    )
+                    .default_value(defaults.verse_art.cache_mb as f64),
+                )
+                .description(cache_desc),
+                SettingItem::new(
+                    "Clear image cache",
+                    SettingField::render(|_, _, _| {
+                        use gpui_kit::component::Sizable as _;
+                        use gpui_kit::component::button::{Button, ButtonVariants as _};
+                        Button::new("clear-art-cache")
+                            .label("Clear")
+                            .ghost()
+                            .small()
+                            .on_click(|_, _, cx| {
+                                cx.update_global::<Companion, _>(|c, _| c.clear_cache());
+                            })
+                    }),
+                )
+                .description("Remove cached thumbnails from ~/Library/Caches/BibleReader/art."),
+            ]),
+        );
+    }
 
     let about = SettingPage::new("About")
         .description("Where the text and study data come from.")
@@ -488,6 +565,7 @@ fn open_page(sources: bool, cx: &mut App) {
             // when the YouVersion state (sign-in, catalog, cache) moves.
             _observe: vec![
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
+                cx.observe_global::<Companion>(|_, cx| cx.notify()),
                 cx.observe_global::<crate::remote::Remote>(|_, cx| cx.notify()),
                 cx.observe_global::<crate::sources_page::Filter>(|_, cx| cx.notify()),
             ],

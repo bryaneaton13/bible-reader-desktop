@@ -79,7 +79,7 @@ impl Element for SelectableBlock {
                 (handle.clone(), handle)
             },
         );
-        handle.set_fallback_copy_text(self.text.to_string(), cx);
+        handle.set_fallback_copy_text(crate::chapter_view::strip_art_markers(&self.text), cx);
         (self.inner.request_layout(window, cx), handle)
     }
 
