@@ -1,5 +1,10 @@
 //! Applies the reading theme (light / sepia / dark / system) to gpui-kit's
 //! global `Theme`. Sepia is the light theme with warm paper colors on top.
+//!
+//! Custom palettes (sepia) must land in one refresh. Calling `Theme::change`
+//! and then `Theme::update` paints the stock light theme first and flickers.
+
+use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Window, rgb};
@@ -11,10 +16,7 @@ pub fn apply(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) 
         Appearance::System => Theme::sync_system_appearance(window, cx),
         Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
-        Appearance::Sepia => {
-            Theme::change(ThemeMode::Light, window, cx);
-            Theme::update(cx, apply_sepia);
-        }
+        Appearance::Sepia => apply_mode_with(ThemeMode::Light, apply_sepia, cx),
     }
 }
 
@@ -22,6 +24,25 @@ pub fn apply(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) 
 pub fn reapply(window: &mut Window, cx: &mut App) {
     let appearance = cx.global::<Settings>().appearance;
     apply(appearance, Some(window), cx);
+}
+
+/// Load a mode's registered theme, overlay custom colors, then refresh once.
+///
+/// `Theme::update` reloads the registered theme when `mode` changes and would
+/// wipe overlays applied in the same closure. `apply_config` both switches mode
+/// and counts as "already installed", so a follow-up overlay in that same
+/// update keeps one paint. Cloning into a fresh `Rc` marks the install as new
+/// even when the active mode's config pointer was already that theme.
+fn apply_mode_with(mode: ThemeMode, customize: fn(&mut Theme), cx: &mut App) {
+    Theme::update(cx, |theme| {
+        let base = if mode.is_dark() {
+            theme.dark_theme.clone()
+        } else {
+            theme.light_theme.clone()
+        };
+        theme.apply_config(&Rc::new((*base).clone()));
+        customize(theme);
+    });
 }
 
 fn c(hex: u32) -> Hsla {

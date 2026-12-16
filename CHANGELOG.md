@@ -4,6 +4,9 @@ All notable changes to Bible Reader are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Switching to Sepia from the toolbar theme control no longer flashes the stock light theme first. Sepia colors apply in one refresh.
+
 ### Added
 - Verse art, videos and the Verse of the Day calendar, using the YouVersion app key you already added: `Notes | Images | Watch` panel tabs, sidebar chapter dots, chapter counts, and the day’s passage in the menu bar with its art beside it. Without a key nothing changes.
 - An optional **Bible API server** setting, to get that content from your own server’s cached copies instead of YouVersion.
