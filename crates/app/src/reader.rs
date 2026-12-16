@@ -29,8 +29,9 @@ use gpui_kit::*;
 
 use crate::chapter_view::{self, Options, Palette, note_marker, render_block};
 use crate::library::{
-    Appearance, FONT_SIZE_RANGE, FontPairing, InspectorTab, LINE_HEIGHT_RANGE, Library, Settings,
-    current_translation, is_available, remote_id, saved_bible, source_label, sources,
+    ColorMode, DarkTheme, FONT_SIZE_RANGE, FontPairing, InspectorTab, LINE_HEIGHT_RANGE, Library,
+    LightTheme, Settings, current_translation, is_available, remote_id, saved_bible, source_label,
+    sources,
 };
 use crate::palette::{
     self, ActivateTab, COMMAND_PREFIX, CloseTabAt, OpenPassage, PinTab, RenameTab, Row,
@@ -46,10 +47,10 @@ use crate::{
     DecreaseFont, DecreaseLineSpacing, ExportSaved, FocusLeftPane, FocusReader, FocusRightPane,
     FocusSidebar, GoBack, GoForward, IncreaseFont, IncreaseLineSpacing, NewTab, NextChapter,
     NextTab, OpenCommands, OpenInNewTab, OpenInSplit, OpenPalette, PrevChapter, PrevTab,
-    ReopenClosedTab, ResetFont, ResetLineSpacing, SaveSelection, SelectTranslation, SetAppearance,
-    SetFontPairing, ShowSaved, SidebarDown, SidebarLeft, SidebarNextBook, SidebarOpen,
-    SidebarPrevBook, SidebarRight, SidebarUp, ToggleInspector, ToggleRedLetter, ToggleSidebar,
-    ToggleSplit, ToggleVerseNumbers,
+    ReopenClosedTab, ResetFont, ResetLineSpacing, SaveSelection, SelectTranslation, SetColorMode,
+    SetDarkTheme, SetFontPairing, SetLightTheme, ShowSaved, SidebarDown, SidebarLeft,
+    SidebarNextBook, SidebarOpen, SidebarPrevBook, SidebarRight, SidebarUp, ToggleInspector,
+    ToggleRedLetter, ToggleSidebar, ToggleSplit, ToggleVerseNumbers,
 };
 
 #[path = "search_page.rs"]
@@ -469,7 +470,7 @@ impl ReaderView {
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
-                if cx.global::<Settings>().appearance == Appearance::System {
+                if cx.global::<Settings>().color_mode == ColorMode::System {
                     crate::appearance::reapply(window, cx);
                 }
             }),
@@ -1390,7 +1391,10 @@ impl ReaderView {
             recent: &settings.recent,
             translations: sources(cx),
             translation: &self.tab().translation,
-            appearance: settings.appearance,
+            color_mode: settings.color_mode,
+            light_theme: settings.light_theme,
+            dark_theme: settings.dark_theme,
+            dark: cx.theme().mode.is_dark(),
             font_pairing: settings.font_pairing,
             active_pinned: self.tabs[self.active].pinned,
             search: &search,
@@ -1404,7 +1408,10 @@ impl ReaderView {
         let theme = cx.theme();
         let library = cx.global::<Library>();
         let settings = cx.global::<Settings>();
-        let appearance = settings.appearance;
+        let color_mode = settings.color_mode;
+        let light_theme = settings.light_theme;
+        let dark_theme = settings.dark_theme;
+        let effective_dark = theme.mode.is_dark();
         let sidebar_open = settings.sidebar_open;
         // Searchable once there are more than a handful of translations.
         let versions = Select::new(&self.translation_select)
@@ -1568,22 +1575,40 @@ impl ReaderView {
             .child(
                 icon_button(
                     "theme",
-                    match appearance {
-                        Appearance::Dark => IconName::Moon,
-                        Appearance::Sepia => IconName::Palette,
-                        Appearance::Light => IconName::Sun,
-                        Appearance::System if theme.mode.is_dark() => IconName::Moon,
-                        Appearance::System => IconName::Sun,
+                    if effective_dark {
+                        IconName::Moon
+                    } else if light_theme == LightTheme::Sepia {
+                        IconName::Palette
+                    } else {
+                        IconName::Sun
                     },
-                    "Theme",
+                    "Appearance",
                 )
                 .dropdown_menu(move |mut menu, _, _| {
-                    for a in Appearance::ALL {
+                    for mode in ColorMode::ALL {
                         menu = menu.menu_with_check(
-                            a.label(),
-                            a == appearance,
-                            Box::new(SetAppearance { appearance: a }),
+                            mode.label(),
+                            mode == color_mode,
+                            Box::new(SetColorMode { mode }),
                         );
+                    }
+                    menu = menu.separator();
+                    if effective_dark {
+                        for theme in DarkTheme::ALL {
+                            menu = menu.menu_with_check(
+                                theme.label(),
+                                theme == dark_theme,
+                                Box::new(SetDarkTheme { theme }),
+                            );
+                        }
+                    } else {
+                        for theme in LightTheme::ALL {
+                            menu = menu.menu_with_check(
+                                theme.label(),
+                                theme == light_theme,
+                                Box::new(SetLightTheme { theme }),
+                            );
+                        }
                     }
                     menu
                 }),
@@ -1890,6 +1915,12 @@ impl ReaderView {
             } else {
                 hsla(0., 0.7, 0.4, 1.)
             },
+            // Blue / azure keeps contrast when red/green vision is impaired.
+            jesus_accessible: if dark {
+                hsla(205. / 360., 0.85, 0.72, 1.)
+            } else {
+                hsla(215. / 360., 0.75, 0.42, 1.)
+            },
             note_marker: theme.primary,
             // A neutral wash: yellow means a saved highlight.
             target_background: theme
@@ -1918,6 +1949,7 @@ impl ReaderView {
         });
         let options = Options {
             red_letter: settings.red_letter,
+            red_letter_accessible: settings.red_letter_accessible,
             show_verse_numbers: settings.show_verse_numbers,
             italic_added: pane.translation == "KJV",
             target: pane.location.verse,
@@ -3227,7 +3259,9 @@ impl ReaderView {
                 }
             }
             "nosidebar" => self.update_settings(cx, |s| s.sidebar_open = false),
+            "cvd" => self.update_settings(cx, |s| s.red_letter_accessible = true),
             "dark" | "light" | "sepia" | "system" => {
+                use crate::library::Appearance;
                 let appearance = match name {
                     "dark" => Appearance::Dark,
                     "light" => Appearance::Light,

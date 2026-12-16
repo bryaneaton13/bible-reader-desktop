@@ -154,7 +154,7 @@ Press ⌘/ in the app for the same list.
 | ⌘+ / ⌘− / ⌘0 | Text size |
 | ⌥⌘N | Toggle footnotes panel |
 | ⇧⌘C / ⌥⌘C | Copy verse with citation / copy chapter |
-| ⇧⌘L | Toggle dark mode (View ▸ Theme for Sepia and System) |
+| ⇧⌘L | Toggle dark mode (View ▸ Mode for System, View ▸ Light Theme for Sepia) |
 | ⌘, | Settings |
 | ⌘/ | Keyboard shortcuts window (also Help menu and the palette) |
 | ⇧⌘W / ⌘Q | Close window / quit |

@@ -11,13 +11,14 @@ use bible_core::{ChapterRef, Reference, VerseId, find_book, parse_reference};
 use bible_store::{Results, SearchHit};
 use gpui_kit::Action;
 
-use crate::library::{Appearance, FontPairing, SourceEntry};
+use crate::library::{ColorMode, DarkTheme, FontPairing, LightTheme, SourceEntry};
 use crate::{
     ClosePane, CloseTab, CopyChapter, CopySavedMarkdown, CopyVerse, DecreaseFont,
     DecreaseLineSpacing, ExportSaved, FocusLeftPane, FocusRightPane, IncreaseFont,
     IncreaseLineSpacing, NewTab, OpenSettings, OpenShortcuts, ReopenClosedTab, ResetFont,
-    ResetLineSpacing, SaveSelection, SelectTranslation, SetAppearance, SetFontPairing, ShowSaved,
-    ToggleInspector, ToggleRedLetter, ToggleSidebar, ToggleSplit, ToggleVerseNumbers,
+    ResetLineSpacing, SaveSelection, SelectTranslation, SetColorMode, SetDarkTheme, SetFontPairing,
+    SetLightTheme, ShowSaved, ToggleInspector, ToggleRedLetter, ToggleSidebar, ToggleSplit,
+    ToggleVerseNumbers,
 };
 
 /// Verses fetched for the palette; the search page asks for more.
@@ -187,7 +188,11 @@ pub struct Context<'a> {
     pub translations: Vec<SourceEntry>,
     /// Key of the focused pane's translation.
     pub translation: &'a str,
-    pub appearance: Appearance,
+    pub color_mode: ColorMode,
+    pub light_theme: LightTheme,
+    pub dark_theme: DarkTheme,
+    /// The window shows dark mode now.
+    pub dark: bool,
     pub font_pairing: FontPairing,
     pub active_pinned: bool,
     /// The active tab shows two panes side by side.
@@ -549,16 +554,47 @@ fn commands(query: &str, cx: &Context) -> Vec<Row> {
         .collect()
 }
 
-/// Theme and font pairing switches. Shown last, after Bible results.
+/// Mode, theme and font pairing switches. Shown last, after Bible results.
+/// The active choice of each kind is left out. The saved light theme still
+/// shows in dark mode, since picking it switches back to light.
 fn appearance(query: &str, cx: &Context) -> Vec<Row> {
-    let themes = Appearance::ALL
+    let modes = ColorMode::ALL
         .into_iter()
-        .filter(|a| *a != cx.appearance)
-        .map(|appearance| {
+        .filter(|m| *m != cx.color_mode)
+        .map(|mode| {
+            let keywords: &[&str] = match mode {
+                ColorMode::System => &["appearance", "color", "mode", "auto", "macos"],
+                ColorMode::Light | ColorMode::Dark => &["appearance", "color", "mode"],
+            };
             (
-                format!("Theme: {}", appearance.label()),
-                &["appearance", "color", "mode"][..],
-                Box::new(SetAppearance { appearance }) as Box<dyn Action>,
+                format!("Mode: {}", mode.label()),
+                keywords,
+                Box::new(SetColorMode { mode }) as Box<dyn Action>,
+            )
+        });
+    let light = LightTheme::ALL
+        .into_iter()
+        .filter(|t| cx.dark || *t != cx.light_theme)
+        .map(|theme| {
+            // Each theme's own words only, so "sepia" doesn't also match White.
+            let keywords: &[&str] = match theme {
+                LightTheme::White => &["appearance", "theme", "light"],
+                LightTheme::Sepia => &["appearance", "theme", "light", "paper", "warm"],
+            };
+            (
+                format!("Light theme: {}", theme.label()),
+                keywords,
+                Box::new(SetLightTheme { theme }) as Box<dyn Action>,
+            )
+        });
+    let dark = DarkTheme::ALL
+        .into_iter()
+        .filter(|t| *t != cx.dark_theme)
+        .map(|theme| {
+            (
+                format!("Dark theme: {}", theme.label()),
+                &["appearance", "theme", "night", "dark"][..],
+                Box::new(SetDarkTheme { theme }) as Box<dyn Action>,
             )
         });
     let fonts = FontPairing::ALL
@@ -571,7 +607,9 @@ fn appearance(query: &str, cx: &Context) -> Vec<Row> {
                 Box::new(SetFontPairing { pairing }) as Box<dyn Action>,
             )
         });
-    themes
+    modes
+        .chain(light)
+        .chain(dark)
         .chain(fonts)
         .filter(|(label, keywords, _)| matches(query, label, keywords))
         .map(|(label, _, action)| Row::Command { label, action })
@@ -594,6 +632,15 @@ mod tests {
     use super::*;
 
     fn with<R>(query: &str, f: impl FnOnce(Vec<Group>) -> R) -> R {
+        with_appearance(query, ColorMode::System, LightTheme::White, f)
+    }
+
+    fn with_appearance<R>(
+        query: &str,
+        color_mode: ColorMode,
+        light_theme: LightTheme,
+        f: impl FnOnce(Vec<Group>) -> R,
+    ) -> R {
         let search = |q: &str, books: RangeInclusive<u8>| Results {
             topics: vec![TopicMatch {
                 topic: Topic {
@@ -633,7 +680,10 @@ mod tests {
                 },
             ],
             translation: "BSB",
-            appearance: Appearance::System,
+            color_mode,
+            light_theme,
+            dark_theme: DarkTheme::Night,
+            dark: color_mode == ColorMode::Dark,
             font_pairing: FontPairing::Classic,
             active_pinned: false,
             split: false,
@@ -678,6 +728,32 @@ mod tests {
     }
 
     #[test]
+    fn active_mode_and_themes_are_left_out() {
+        let labels = |mode: ColorMode, light: LightTheme| {
+            with_appearance("appearance", mode, light, |groups| {
+                let rows = &groups.last().unwrap().rows;
+                rows.iter().map(|r| r.label()).collect::<Vec<String>>()
+            })
+        };
+        let has = |labels: &[String], label: &str| labels.iter().any(|l| l == label);
+
+        let l = labels(ColorMode::System, LightTheme::White);
+        assert!(has(&l, "Mode: Dark"));
+        assert!(has(&l, "Light theme: Sepia"));
+        assert!(!has(&l, "Mode: Match System"));
+        assert!(!has(&l, "Light theme: White"));
+        // Night is the only dark theme, so there is nothing to switch to.
+        assert!(!has(&l, "Dark theme: Night"));
+
+        let l = labels(ColorMode::Dark, LightTheme::Sepia);
+        assert!(has(&l, "Mode: Match System"));
+        assert!(has(&l, "Light theme: White"));
+        assert!(!has(&l, "Mode: Dark"));
+        // The saved light theme shows while dark: picking it switches to light.
+        assert!(has(&l, "Light theme: Sepia"));
+    }
+
+    #[test]
     fn reference_goes_first_and_skips_search() {
         with("jn 3:16", |groups| {
             assert_eq!(headings(&groups)[0], "Go to");
@@ -697,7 +773,7 @@ mod tests {
         });
         with("sepia", |groups| {
             assert_eq!(headings(&groups), ["Verses", "Appearance"]);
-            assert_eq!(groups[1].rows[0].label(), "Theme: Sepia");
+            assert_eq!(groups[1].rows[0].label(), "Light theme: Sepia");
         });
         with("king james", |groups| {
             assert_eq!(

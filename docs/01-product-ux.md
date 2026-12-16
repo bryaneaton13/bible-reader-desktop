@@ -38,9 +38,9 @@
 - Serif body, generous line height. User controls: font, size, line height, width.
 - Verse numbers small superscript, muted color. Toggle to hide.
 - Section headings, paragraph breaks and poetry indents preserved from the source.
-- Red letter (words of Jesus): toggle.
+- Red letter (words of Jesus): toggle, with a color-blind friendly option (bold, underlined, blue).
 - Footnotes and cross-refs: small markers, content in popover/inspector. Never inline by default.
-- Themes: light, dark, sepia.
+- Appearance: a mode (Match System, Light, Dark) plus a theme per mode (White or Sepia in light, Night in dark).
 - Continuous scroll within a chapter. Next chapter loads below, with stable scroll position.
 - Remember last position per window.
 

@@ -1,27 +1,75 @@
-//! Applies the reading theme (light / sepia / dark / system) to gpui-kit's
-//! global `Theme`. Sepia is the light theme with warm paper colors on top.
+//! Applies reading mode + theme to gpui-kit's global `Theme`.
+//!
+//! Mode is light / dark / system. Themes (white, sepia, night) live inside a
+//! mode. Custom palettes such as sepia must land in one refresh so the stock
+//! light theme does not flash first.
 
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Window, rgb};
+use std::rc::Rc;
 
-use crate::library::{Appearance, Settings};
+use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
+use gpui_kit::{App, Hsla, Window, WindowAppearance, rgb};
 
-pub fn apply(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) {
-    match appearance {
-        Appearance::System => Theme::sync_system_appearance(window, cx),
-        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
-        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
-        Appearance::Sepia => {
-            Theme::change(ThemeMode::Light, window, cx);
-            Theme::update(cx, apply_sepia);
+use crate::library::{DarkTheme, LightTheme, Settings};
+
+/// Apply the saved mode and per-mode themes.
+pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
+    let system_dark = is_dark_appearance(
+        window
+            .as_ref()
+            .map(|w| w.appearance())
+            .unwrap_or_else(|| cx.window_appearance()),
+    );
+    let (use_dark, light, dark) = {
+        let s = cx.global::<Settings>();
+        (s.effective_dark(system_dark), s.light_theme, s.dark_theme)
+    };
+    if use_dark {
+        match dark {
+            DarkTheme::Night => Theme::change(ThemeMode::Dark, window, cx),
+        }
+    } else {
+        match light {
+            LightTheme::White => Theme::change(ThemeMode::Light, window, cx),
+            LightTheme::Sepia => apply_mode_with(ThemeMode::Light, apply_sepia, cx),
         }
     }
 }
 
 /// Re-apply the saved appearance, e.g. after macOS switches light / dark.
 pub fn reapply(window: &mut Window, cx: &mut App) {
-    let appearance = cx.global::<Settings>().appearance;
-    apply(appearance, Some(window), cx);
+    apply_from_settings(Some(window), cx);
+}
+
+fn is_dark_appearance(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// Load a mode's registered theme, overlay custom colors, then refresh once.
+///
+/// `Theme::update` reloads the registered theme when `mode` changes and would
+/// wipe overlays applied in the same closure. `apply_config` both switches mode
+/// and counts as "already installed", so a follow-up overlay in that same
+/// update keeps one paint. Cloning into a fresh `Rc` marks the install as new
+/// even when the active mode's config pointer was already that theme.
+///
+/// The overlay sets `colors` only, so the tokens are set to match. Otherwise a
+/// second apply (opening Settings, say) leaves `colors` as they were while
+/// `apply_config` changed the tokens, and `Theme::update` would copy the stock
+/// tokens back over the overlay. The stock themes have no gradients to lose.
+fn apply_mode_with(mode: ThemeMode, customize: fn(&mut Theme), cx: &mut App) {
+    Theme::update(cx, |theme| {
+        let base = if mode.is_dark() {
+            theme.dark_theme.clone()
+        } else {
+            theme.light_theme.clone()
+        };
+        theme.apply_config(&Rc::new((*base).clone()));
+        customize(theme);
+        theme.tokens = ThemeTokens::from(&theme.colors);
+    });
 }
 
 fn c(hex: u32) -> Hsla {
@@ -68,4 +116,33 @@ fn apply_sepia(theme: &mut Theme) {
     theme.title_bar_border = rule;
     theme.scrollbar = Hsla::transparent_black();
     theme.scrollbar_thumb = c(0xCDB993);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::ColorMode;
+    use gpui_kit::TestAppContext;
+
+    /// Sepia stays after a second apply, as opening Settings does.
+    #[gpui_kit::test]
+    fn sepia_survives_a_reapply(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut settings = Settings::default();
+            settings.color_mode = ColorMode::Light;
+            settings.light_theme = LightTheme::Sepia;
+            cx.set_global(settings);
+            let paper = c(0xF6EEDC);
+            apply_from_settings(None, cx);
+            assert_eq!(Theme::global(cx).background, paper);
+            apply_from_settings(None, cx);
+            assert_eq!(Theme::global(cx).background, paper);
+            assert_eq!(Theme::global(cx).tokens.background.color, paper);
+
+            cx.global_mut::<Settings>().light_theme = LightTheme::White;
+            apply_from_settings(None, cx);
+            assert_ne!(Theme::global(cx).background, paper);
+        });
+    }
 }

@@ -33,7 +33,7 @@ crates/
     fonts.rs        bundled typefaces (assets/fonts/*.ttf, OFL) registered at startup for the font pairings
     library.rs      Library (open translations), Settings (persisted JSON: tabs, recents, appearance), data_dir()
     app_icon.rs     the app icon (assets/AppIcon-{64,256}.png) as an image: toolbar, Settings sidebar badge and About page
-    appearance.rs   applies System / Light / Sepia / Dark to gpui-kit's Theme
+    appearance.rs   applies the color mode (System / Light / Dark) and its theme (White, Sepia, Night) to gpui-kit's Theme
     tray.rs         menu bar item (gpui-tray, vendored in vendor/gpui-tray with a macOS patch)
 scripts/
   shot.sh        offscreen screenshot of the UI -> PNG (the main visual check)
@@ -135,13 +135,14 @@ This builds with `--features screenshot` and runs the real app with a throwaway 
   - `font:classic|editorial|modern|clean|garamond|sans` sets the title + body font pairing.
   - `notes` opens the footnotes panel and selects the first note.
   - `nosidebar` hides the sidebar.
+  - `cvd` turns on color-blind friendly red letter (bold, underlined, blue).
   - `version:kjv` switches translation.
   - `search:<query>` opens the search results page (`~` stands for a space, e.g. `search:in:nt~pride`; bare `search:` shows suggestions).
   - `palette:<query>` opens the ⌘K palette with a query. `palette:` with an empty query shows tabs, recent chapters and commands.
   - `commands:<query>` opens the palette in commands-only mode (⇧⌘P).
   - `goto:<passage>`, `back`, `forward` navigate the active tab.
   - `newtab`, `closetab`, `tab:<n>` (1-based) manage tabs.
-  - `yvdemo` adds a fake YouVersion Bible (id 9999, public-domain wording, cached fixture) and switches to it; `yvloading` / `yverror` force those pane states; `yvsearch` (after `search:`) shows canned YouVersion results; `yvstate:signedin|waiting|finishing|failed|loadingcatalog|catalogerror` for the Settings page. `SHOT_WINDOW=sources` captures Settings ▸ Bible sources (`BIBLE_READER_SETTINGS_HEIGHT=1500` for a tall window, `BIBLE_READER_SOURCES_GROUP=n` to mark a sub-section).
+  - `yvdemo` adds a fake YouVersion Bible (id 9999, public-domain wording, cached fixture) and switches to it; `yvloading` / `yverror` force those pane states; `yvsearch` (after `search:`) shows canned YouVersion results; `yvstate:signedin|waiting|finishing|failed|loadingcatalog|catalogerror` for the Settings page. `SHOT_WINDOW=appearance` captures Settings ▸ Appearance. `SHOT_WINDOW=sources` captures Settings ▸ Bible sources (`BIBLE_READER_SETTINGS_HEIGHT=1500` for a tall window, `BIBLE_READER_SOURCES_GROUP=n` to mark a sub-section).
   - `split` (or `split:<passage>` to also navigate the new right pane), `unsplit`, `closepane`, `focus:left` / `focus:right`, `narrow` (one pane at a time), `dropzone:left` / `dropzone:right` (the tab-drag overlay).
   - Saved verses (the throwaway `HOME` starts with none): `select:<verses>` (`3-5,8`; shows the selection bar), `highlight:<verses>` (saves them), `note:<text>` (`~` for spaces, `#word` becomes a tag; on the item saved last), `noteeditor`, `saved` (the Saved verses tab), `savedsearch:<query>`. Example: `scripts/shot.sh /tmp/s.png "rom 8" "highlight:28,note:For~hard~days~#Memory,goto:jn 3,highlight:16,saved"`.
 - To start from saved state, set `SHOT_SETTINGS=path/to/settings.json`.

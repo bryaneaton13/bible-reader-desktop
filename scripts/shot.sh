@@ -5,7 +5,7 @@
 #   scripts/shot.sh OUT.png [PASSAGE] [ACTIONS]
 #   scripts/shot.sh /tmp/ps23.png "ps 23:2" "sepia,notes"
 #
-# ACTIONS (comma-separated): light, sepia, dark, system, notes, nosidebar,
+# ACTIONS (comma-separated): light, sepia, dark, system, notes, nosidebar, cvd,
 # version:kjv, search:<query> (results page; ~ = space), palette:<query>, commands:<query>, goto:<passage>, back,
 # forward, newtab, closetab, tab:<n>, pin (active tab), rename:<name>,
 # sidebar (focus the sidebar chapter cursor), split[:<passage>] (split right,
@@ -17,7 +17,7 @@
 # (save them), note:<text> (~ = space, #words become tags; on the item saved last),
 # noteeditor (open the note and tags editor on it), saved (the Saved verses tab),
 # savedsearch:<query> (~ = space).
-# SHOT_WINDOW=settings|sources|shortcuts captures that window instead of the reader.
+# SHOT_WINDOW=settings|appearance|sources|shortcuts captures that window instead of the reader.
 # Set SHOT_SETTINGS to a settings.json to start from (e.g. with recents).
 set -euo pipefail
 
